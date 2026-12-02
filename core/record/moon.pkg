@@ -1,0 +1,2 @@
+// SQLite record layer: varints, serial types and record-header decoding.
+// Pure: no I/O.

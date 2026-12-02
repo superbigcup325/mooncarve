@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MOONBIT_INSTALL_VERSION: 1.0.0-rc1+3c0520448
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain version
+        run: |
+          moon version --all
+          moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
+      - name: Fetch dependencies
+        run: moon update
+      - name: Lint (check --deny-warn)
+        run: moon check --deny-warn
+      - name: Format check
+        run: |
+          moon fmt
+          git diff --exit-code
+      - name: Test (all targets)
+        run: moon test --target all
+      - name: Test (release)
+        run: moon test --release --target all
+      - name: Interface diff
+        run: |
+          moon info
+          git diff --exit-code

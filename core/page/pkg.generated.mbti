@@ -1,0 +1,37 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/page"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn page_size_of(Int32) -> Int32 raise PageError
+
+pub fn text_encoding_of(Int32) -> TextEncoding raise PageError
+
+// Errors
+pub(all) suberror PageError {
+  Truncated(Int32, Int32)
+  BadMagic
+  BadPageSize(Int32)
+}
+
+// Types and methods
+pub(all) struct FileHeader {
+  page_size : Int32
+  page_count : Int32
+  encoding : TextEncoding
+  reserved_bytes : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TextEncoding {
+  Utf8
+  Utf16Le
+  Utf16Be
+}
+
+// Type aliases
+
+// Traits

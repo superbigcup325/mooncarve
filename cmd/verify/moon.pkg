@@ -1,0 +1,4 @@
+// Fixture verification harness (executable). Imports come back with the
+// implementation: the entry point is a placeholder in week 1.
+
+pkgtype(kind: "executable")

@@ -1,0 +1,6 @@
+// SQLite page layer: file header, page size, page kinds and the page map.
+// Pure: no I/O, no environment, no clock.
+
+import {
+  "moonbitlang/core/debug",
+}

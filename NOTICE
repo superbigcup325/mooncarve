@@ -1,0 +1,25 @@
+MoonCarve
+Copyright 2026 the MoonCarve authors
+Licensed under the Apache License, Version 2.0.
+
+Reference material and prior art
+--------------------------------
+This project implements the SQLite 3 file format from the published format
+documentation (https://www.sqlite.org/fileformat2.html) and the public-domain
+SQLite source tree (https://github.com/sqlite/sqlite), in particular
+ext/recover/ and the WAL and rollback-journal format notes. SQLite source code
+is in the public domain; no SQLite source is copied into this repository.
+
+Validation uses the SQLite Forensic Corpus by Nemetz, Schmitt and Freiling
+(DFRWS EU 2018), released under CC0. The corpus is not vendored here; the
+harness downloads it or reads a local copy.
+
+Design comparison and published measurements reference sqlite-forensic
+(https://github.com/SecurityRonin/sqlite-forensic, Apache-2.0) and FQLite
+(https://github.com/pawlaszczyk/fqlite). Their published decision records and
+measured results are cited in docs/ROADMAP.md and docs/decisions.md; no code is
+copied from either project.
+
+MoonBit packages inspected for overlap, not reused:
+chen333w/moon-lite, Derk2006/moonbase, geniuszby/pagelens,
+prowk/MoonSQLiteFile, sssssurf/moonsqlite-inspect.

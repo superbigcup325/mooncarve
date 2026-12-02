@@ -1,0 +1,18 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/record"
+
+// Values
+pub fn decode_varint(Bytes, Int32) -> (Int64, Int32) raise RecordError
+
+// Errors
+pub(all) suberror RecordError {
+  Truncated(Int32, Int32)
+  BadSerialType(Int32)
+  BadHeaderLength(Int32, Int32)
+}
+
+// Types and methods
+
+// Type aliases
+
+// Traits
