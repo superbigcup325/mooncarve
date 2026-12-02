@@ -88,6 +88,13 @@ An implementation that computes the live complement inline and does not export
 `free_regions` is rejected: `core/freelist` and S2's acceptance read exactly
 that export.
 
+Delivered form (S1): `free_regions` returns page-relative half-open ranges that
+include each freeblock's four metadata bytes and coalesce with an adjacent
+unallocated run; `CellRef.offset` is page-relative. Overflow chains that do not
+end on a zero next-pointer are rejected rather than truncated, so a record is
+never reported from a chain whose length cannot be established — S2 can relax
+that to a `Medium` confidence once `basis` exists.
+
 ## 4 The one port
 
 ```moonbit

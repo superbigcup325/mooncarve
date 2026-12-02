@@ -31,7 +31,8 @@ generator installs nothing.
 - `core/btree`: leaf and interior walk, cell pointer array, `live_cell_extents`,
   `cell_at`, overflow chain assembly
 - `tests/fixtures/gen.py`: deterministic generator, matrix of 30+ databases plus
-  `expect/*.json`
+  `expect/*.json`. Generated output stays out of git; CI regenerates it with the
+  fixed seed
 - `cmd/verify decode`: row-for-row comparison, one summary table, non-zero exit
   on any mismatch
 - fix: `text_encoding_of` reports an unknown encoding field as `BadPageSize`
@@ -49,8 +50,8 @@ moon test --target all
 python3 tests/fixtures/gen.py --out tests/fixtures/data  --seed 20261202
 python3 tests/fixtures/gen.py --out tests/fixtures/data2 --seed 20261202
 diff -r tests/fixtures/data tests/fixtures/data2
-moon run cmd/verify -- decode tests/fixtures/data
-moon run cmd/verify -- decode tests/fixtures/corrupt
+moon run cmd/verify -- decode tests/fixtures/data/ok
+moon run cmd/verify -- decode tests/fixtures/data/corrupt
 moon build --target wasm-gc
 ```
 
@@ -58,8 +59,8 @@ moon build --target wasm-gc
 |---|---|
 | `moon test --target all` | all green |
 | `diff -r` | no output: the generator is deterministic |
-| `decode` on `data` | `mismatches = 0` over ≥30 databases |
-| `decode` on `corrupt` | structured error, exit 2, no abort |
+| `decode` on `data/ok` | `mismatches = 0` over ≥30 databases |
+| `decode` on `data/corrupt` | structured error, exit 2, no abort |
 | `moon build --target wasm-gc` | succeeds |
 | coverage | line coverage of `core` reported (no threshold, but reported) |
 
@@ -85,8 +86,8 @@ the decoders stay in scope.
 
 ```bash
 moon test --target all
-moon run cmd/verify -- freelist tests/fixtures/data
-moon run cmd/verify -- carve    tests/fixtures/deleted
+moon run cmd/verify -- freelist tests/fixtures/data/ok
+moon run cmd/verify -- carve    tests/fixtures/data/deleted
 ```
 
 | Check | Pass |
@@ -210,20 +211,25 @@ Order when a sprint actually slips:
 The page → record → b-tree → freelist → carving → report → CLI chain is not cut.
 There is no project without carving and the zero-live-re-read rule.
 
-## Status, 2026-12-02 (S1 in progress)
+## Status, 2026-12-02 (S1 landed)
 
 | Area | State |
 |---|---|
 | module manifest, Apache-2.0, NOTICE, README | delivered |
 | CI: `check --deny-warn`, fmt diff, `test --target all`, interface diff | delivered |
-| `core/page`: 100-byte header fields, page size (incl. 65536), text encoding | delivered |
-| `core/page`: page kinds, page map, `free_regions` | missing |
-| `core/record`: 9-byte varint decode | delivered |
-| `core/record`: serial types, record header, column decode, UTF-16 | missing |
-| `core/btree`, `core/freelist`, `core/carve`, `core/wal`, `core/journal`, `core/report`, `core/` root | not started |
-| `tests/fixtures/gen.py` and its expectations | not started |
-| `cmd/verify` | placeholder: prints usage and exits 0, so CI is green on nothing |
-| `cmd/mooncarve`, `web/` | not started |
+| CI: `decode-fixtures` job (fixed-seed regeneration, corrupt exit code) | delivered |
+| `core/page`: header, page size, encoding, page kinds, page map, `free_regions` | delivered |
+| `core/record`: varint, serial types, record header, column decode, UTF-16 | delivered |
+| `core/btree`: table walk, cell extents, `cell_at`, overflow chains, `live_rowids` | delivered |
+| `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 36 delete copies (output not committed) | delivered |
+| `cmd/verify decode`: 36 databases, 20052 rows, `mismatches = 0`; corrupt exit 2 | delivered |
+| `core/freelist`, `core/carve` | not started (S2) |
+| `core/` root package (`Source`, `analyze`), `core/wal`, `core/journal`, `core/report`, `cmd/mooncarve`, `web/` | not started (S3/S4) |
 
-Known defect to fix in S1: `text_encoding_of` raises `BadPageSize` for an
-unknown encoding field, which mislabels the failure.
+Measured at landing: 21 tests green on wasm, wasm-gc, js and native; 36
+byte-flipped files produce no abort; harness output byte-identical across two
+runs; core line coverage 225/295 (76%).
+
+Known gaps: `WITHOUT ROWID` tables and `ALTER TABLE` default backfill are not
+compared; the cross-table page-ownership audit and the freelist trunk/leaf walk
+are S2 work.
