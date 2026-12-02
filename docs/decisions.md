@@ -61,3 +61,46 @@ Accepted cost: index page recovery and ptrmap reconstruction are deferred.
 Sets are sorted explicitly before output, the timestamp lives in one field and
 `--no-timestamp` removes it, and CI diffs two runs byte for byte. The rebuilt
 `.db` output is checked the same way.
+
+## D8 Dependencies point one way, and `core` has one entry point
+
+`page ← record ← btree ← carve`, with `freelist`, `wal` and `journal` on `page`
+(and `record` where they decode cells), `report` reading all of them, and the
+root `core` package holding the `Source` port and `analyze`, the single
+orchestration entry. Bindings (`cmd/`, the browser entry) depend on `core`;
+`core` never imports them. That direction is what makes the purity rule
+checkable at a package boundary instead of by grep.
+
+Rejected: a shared `core/util` package — it becomes the place every layer's
+leftovers land, and varints already belong to `record` while byte order belongs
+to `page`; letting `report` call back into `carve` for more evidence — the report
+is a projection of what `analyze` already produced, and a report that can re-run
+the analyzer cannot be reproduced from its inputs alone.
+
+## D9 One port, bytes in, value out
+
+`core` reaches the outside world through a single `Source` trait (`size`,
+`read`). Adapters live in the bindings: whole file (CLI), chunked reads (browser
+File API), byte array (tests, a single WAL frame, a single journal page). There
+is no `Sink`: the report is a value, and writing it is one call at each entry
+point.
+
+`core` stays pure because it only calls a function it was handed; the adapter
+owns the handle.
+
+Rejected: a `Reader`/`Pager`/`Storage` trio — each would have one implementation
+per call site and no second consumer, which is a framework for one use.
+
+## D10 Four error categories, one exit code each
+
+`Format` (bad header, out-of-range page, incoherent structure) exits 2,
+`Unsupported` (encrypted database, `PERSIST`/`TRUNCATE` journal, unknown
+page-kind combination) exits 3, `Capacity` (browser ceiling, memory budget) exits
+4, `Internal` (failed assertion) exits 70. Each layer raises its own `suberror`;
+the conversion happens once, at the entry point. A single bad page is a
+diagnostic and the scan continues; a bad file header is raised with what, where
+and why.
+
+Rejected: one flat error enum in `core` — every layer would carry codes for
+failures it cannot produce; exit 1 for everything — a script cannot then tell
+"nothing recovered" from "not a SQLite file".

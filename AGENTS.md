@@ -6,9 +6,11 @@ mooncarve recovers deleted records from SQLite database files and reports them
 with provenance. It is a single module: a pure core, a native CLI and a browser
 entry that share it.
 
-Read [`docs/ROADMAP.md`](docs/ROADMAP.md) first: it carries the week plan, the
-acceptance criteria and the hard gates. Design decisions and the alternatives
-they rejected are in [`docs/decisions.md`](docs/decisions.md).
+Read [`docs/ROADMAP.md`](docs/ROADMAP.md) first: it carries the four-sprint plan,
+the acceptance criteria and the hard gates. Layer boundaries, contracts and
+per-layer acceptance are in [`docs/architecture.md`](docs/architecture.md).
+Design decisions and the alternatives they rejected are in
+[`docs/decisions.md`](docs/decisions.md).
 
 ## Non-negotiables
 
@@ -26,18 +28,27 @@ they rejected are in [`docs/decisions.md`](docs/decisions.md).
 
 ```
 moon.mod                 module manifest
+core/                    Source port and `analyze`, the only entry point    (S3)
 core/page/               header, page size, page kinds, page map
 core/record/             varints, serial types, record header
-core/btree/              table b-tree walk, cell extents, overflow chains   (W2)
-core/freelist/           trunk/leaf walk                                   (W3)
-core/carve/              complement-first carving, confidence, state       (W4)
-core/wal/                WAL frames and commit boundaries                  (W5)
-core/journal/            rollback journal replay for DELETE mode           (W5)
-core/report/             evidence model, deterministic output, hashes      (W6)
-cmd/verify/              fixture verification harness
-tests/fixtures/          generator and expectations                        (W1)
-docs/                    roadmap, decisions
+core/btree/              table b-tree walk, cell extents, overflow chains   (S1)
+core/freelist/           trunk/leaf walk                                    (S2)
+core/carve/              complement-first carving, confidence, state        (S2)
+core/wal/                WAL frames and commit boundaries                   (S3)
+core/journal/            rollback journal replay for DELETE mode            (S3)
+core/report/             evidence model, deterministic output, hashes       (S3)
+cmd/verify/              fixture and corpus harness                         (S1–S3)
+cmd/mooncarve/           native CLI                                         (S3–S4)
+web/                     browser entry, binds the same core                 (S4)
+tests/fixtures/          generator and expectations                         (S1)
+docs/                    roadmap, architecture, decisions
 ```
+
+Dependencies point one way: `page ← record ← btree ← carve`, with `freelist`,
+`wal` and `journal` on `page`, `report` reading all of them, and the root `core`
+package holding the port and the orchestration. `cmd/` and `web/` depend on
+`core`; `core` never imports them, and that direction is what makes rule 1
+checkable at a package boundary rather than by grep.
 
 ## Coding convention
 

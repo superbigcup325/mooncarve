@@ -8,8 +8,9 @@ CLI and a browser page that never uploads your file.
 the freeblocks inside a page, so a row deleted into a page hole stays invisible.
 MoonCarve reads both, and every recovered record carries where it came from.
 
-> Status: **week 1 of 8**. Page and record decoding are in place; carving,
-> WAL/journal overlay and the report layer are not. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **sprint 1 of 4** (one month, December cycle). Page and record
+> decoding are partly in place; the b-tree walk, carving, WAL/journal overlay and
+> the report layer are not. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it does
 
@@ -54,6 +55,10 @@ recovers a deleted row.
 2. A record is never reported as deleted while its `(table, rowid)` is still live.
    This is enforced structurally and asserted in CI, not promised in prose.
 3. Two runs on the same input produce byte-identical reports.
+
+Layer boundaries, the `Source` port and the per-layer acceptance criteria are in
+[docs/architecture.md](docs/architecture.md); the decisions and the alternatives
+they rejected are in [docs/decisions.md](docs/decisions.md).
 
 ## Build and test
 
