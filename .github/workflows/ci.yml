@@ -46,3 +46,38 @@ jobs:
         run: |
           moon info
           git diff --exit-code
+
+  decode-fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain version
+        run: |
+          moon version --all
+          moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
+      - name: Generate SQLite fixtures
+        run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+      - name: Compare live rows with SQLite
+        run: moon run cmd/verify -- decode tests/fixtures/data/ok
+      - name: Verify corrupt fixtures
+        run: |
+          log=tests/fixtures/data/corrupt.jsonl
+          status=0
+          moon run cmd/verify -- decode tests/fixtures/data/corrupt 2>"$log" || status=$?
+          cat "$log"
+          test "$status" -eq 2
+          python3 - "$log" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as log:
+              errors = [json.loads(line) for line in log if line.startswith("{")]
+          assert {error["db"] for error in errors} == {
+              "bad_magic.db", "bad_page_size.db", "truncated.db",
+          }
+          assert len(errors) == 3 and all(error["category"] == "Format" for error in errors)
+          PY

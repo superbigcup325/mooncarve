@@ -6,25 +6,47 @@
 
 ///|
 /// Errors raised while decoding a record or a varint.
+#derive(@debug.Debug)
 pub(all) suberror RecordError {
   /// A read needed bytes past the end: offset, available length.
   Truncated(Int32, Int32)
   /// A serial type the format does not define.
   BadSerialType(Int32)
-  /// A record header longer than the bytes supplied.
+  /// A record header has no serial types or extends outside the available bytes.
   BadHeaderLength(Int32, Int32)
+  BadHeaderSize(Int64)
+  BadSerialCode(Int64)
+  TooManyColumns(Int32)
+  BadText(Int32)
+  TrailingBytes(Int32, Int32)
+  BadCellOffset(Int32)
+  BadPayloadSize(Int64)
+  BadCellPage
 }
 
 ///|
-/// Decode one SQLite varint. Returns the value and how many bytes it used.
-///
-/// The format allows up to 9 bytes: the first 8 contribute 7 bits each and a
-/// 9th byte contributes 8, so the value fits in 64 bits. The decoder returns
-/// `Int64` rather than `UInt64` because every field this project reads (length,
-/// rowid, serial type, page number) is a signed value; the 9-byte form is
-/// rejected only when it would overflow.
+/// Compatibility entry point. Its nine-byte result uses the original
+/// layout of this API. On-disk consumers use decode_sqlite_varint.
 pub fn decode_varint(
   bytes : Bytes,
+  offset : Int32,
+) -> (Int64, Int32) raise RecordError {
+  let (value, width) = decode_sqlite_varint(bytes, offset)
+  if width == 9 {
+    (
+      (value.reinterpret_as_uint64() >> 8).reinterpret_as_int64() |
+      (value << 56),
+      width,
+    )
+  } else {
+    (value, width)
+  }
+}
+
+///|
+/// Read a SQLite varint within the supplied view, including signed rowids.
+pub fn decode_sqlite_varint(
+  bytes : BytesView,
   offset : Int32,
 ) -> (Int64, Int32) raise RecordError {
   let n = bytes.length()
@@ -34,13 +56,13 @@ pub fn decode_varint(
   let mut value : Int64 = 0
   let mut i = 0
   while i < 9 {
-    let idx = offset + i
-    if idx >= n {
-      raise Truncated(idx, n)
+    if i >= n - offset {
+      raise Truncated(n, n)
     }
+    let idx = offset + i
     let b = bytes[idx].to_int()
     if i == 8 {
-      return (value | (b.to_int64() << 56), 9)
+      return ((value << 8) | b.to_int64(), 9)
     }
     value = (value << 7) | (b & 0x7f).to_int64()
     if (b & 0x80) == 0 {

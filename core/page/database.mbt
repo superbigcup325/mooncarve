@@ -1,0 +1,124 @@
+///|
+pub struct Database {
+  header : FileHeader
+  page_count : Int32
+  priv bytes : Bytes
+}
+
+///|
+pub fn open_database(bytes : Bytes) -> Database raise PageError {
+  let header = read_header(bytes)
+  let count = bytes.length() / header.page_size
+  if count == 0 || bytes.length() % header.page_size != 0 {
+    raise BadFileLength(bytes.length(), header.page_size)
+  }
+  // SQLite falls back to the physical count for legacy or stale headers.
+  let page_count = if header.page_count != 0U &&
+    header.change_counter == header.version_valid_for {
+    if header.page_count > count.reinterpret_as_uint() {
+      raise BadPageCount(header.page_count, count)
+    }
+    header.page_count.reinterpret_as_int()
+  } else {
+    count
+  }
+  { header, page_count, bytes, }
+}
+
+///|
+pub fn Database::page(self : Database, id : Int64) -> Page raise PageError {
+  if id < 1L || id > self.page_count.to_int64() {
+    raise PageOutOfRange(id, self.page_count)
+  }
+  let id = id.to_int()
+  let offset = (id - 1) * self.header.page_size
+  {
+    id,
+    bytes: self.bytes[offset:offset + self.header.page_size],
+    usable_size: self.header.page_size - self.header.reserved_bytes,
+  }
+}
+
+///|
+/// Lock and pointer-map roles follow from the page number and file header.
+/// Freelist and overflow roles instead come from links to those pages.
+pub fn Database::special_page_kind(self : Database, id : Int32) -> PageKind? {
+  if id < 1 || id > self.page_count {
+    return None
+  }
+  let lock = 0x40000000 / self.header.page_size + 1
+  if id == lock {
+    return Some(Lock)
+  }
+  if id >= 2 && self.header.largest_root_page != 0U {
+    let stride = (self.header.page_size - self.header.reserved_bytes) / 5 + 1
+    let base = id - (id - 2) % stride
+    if id == (if base == lock { base + 1 } else { base }) {
+      return Some(Ptrmap)
+    }
+  }
+  None
+}
+
+///|
+/// Two bits per page preserve independent reachability and freelist evidence.
+pub struct PageMap {
+  priv count : Int32
+  priv bits : FixedArray[Byte]
+}
+
+///|
+#derive(Eq, @debug.Debug)
+pub(all) enum PageAllocation {
+  Unreferenced
+  Referenced
+  Free
+  Conflicting
+}
+
+///|
+pub fn Database::allocation_map(self : Database) -> PageMap {
+  {
+    count: self.page_count,
+    bits: FixedArray::make((self.page_count + 3) / 4, b'\x00'),
+  }
+}
+
+///|
+fn PageMap::slot(self : PageMap, id : Int32) -> (Int32, Int32) raise PageError {
+  if id < 1 || id > self.count {
+    raise PageOutOfRange(id.to_int64(), self.count)
+  }
+  let index = id - 1
+  (index / 4, 2 * (index % 4))
+}
+
+///|
+pub fn PageMap::mark(
+  self : PageMap,
+  id : Int32,
+  allocation : PageAllocation,
+) -> Unit raise PageError {
+  let (slot, shift) = self.slot(id)
+  let bits = match allocation {
+    Unreferenced => 0
+    Referenced => 1
+    Free => 2
+    Conflicting => 3
+  }
+  self.bits[slot] = (self.bits[slot].to_int() | (bits << shift)).to_byte()
+}
+
+///|
+pub fn PageMap::allocation(
+  self : PageMap,
+  id : Int32,
+) -> PageAllocation raise PageError {
+  let (slot, shift) = self.slot(id)
+  match (self.bits[slot].to_int() >> shift) & 3 {
+    0 => Unreferenced
+    1 => Referenced
+    2 => Free
+    _ => Conflicting
+  }
+}

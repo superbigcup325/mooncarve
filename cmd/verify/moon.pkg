@@ -1,4 +1,17 @@
-// Fixture verification harness (executable). Imports come back with the
-// implementation: the entry point is a placeholder in week 1.
+// Standard-library I/O for the verifier. Core stays available on every target.
+import {
+  "superbigcup325/mooncarve/core/page",
+  "superbigcup325/mooncarve/core/record",
+  "superbigcup325/mooncarve/core/btree",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/hex",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+
+supported_targets = "native+wasm"
 
 pkgtype(kind: "executable")

@@ -1,2 +1,9 @@
 // SQLite record layer: varints, serial types and record-header decoding.
 // Pure: no I/O.
+
+import {
+  "superbigcup325/mooncarve/core/page",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/encoding/utf16",
+}

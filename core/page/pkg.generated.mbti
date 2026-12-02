@@ -6,24 +6,130 @@ import {
 }
 
 // Values
+pub fn btree_kind_of(Int32) -> PageKind
+
+pub fn btree_layout(Page) -> BtreeLayout raise PageError
+
+pub fn free_regions(Page) -> Array[ByteRange] raise PageError
+
+pub fn open_database(Bytes) -> Database raise PageError
+
 pub fn page_size_of(Int32) -> Int32 raise PageError
+
+pub fn read_header(BytesView) -> FileHeader raise PageError
+
+pub fn read_u16(BytesView, Int32) -> Int32 raise PageError
+
+pub fn read_u32(BytesView, Int32) -> UInt32 raise PageError
+
+pub fn read_u8(BytesView, Int32) -> Int32 raise PageError
 
 pub fn text_encoding_of(Int32) -> TextEncoding raise PageError
 
 // Errors
+#derive(@debug.Debug)
 pub(all) suberror PageError {
   Truncated(Int32, Int32)
   BadMagic
   BadPageSize(Int32)
+  BadTextEncoding(Int32)
+  BadVersion(Int32, Int32)
+  BadUsableSize(Int32)
+  BadPayloadFractions
+  BadFileLength(Int32, Int32)
+  BadPageCount(UInt32, Int32)
+  PageOutOfRange(Int64, Int32)
+  NotBtreePage(PageKind)
+  BadCellArea(Int32, Int32)
+  BadFragmentCount(Int32)
+  BadFreeblock(Int32)
 }
 
 // Types and methods
-pub(all) struct FileHeader {
-  page_size : Int32
-  page_count : Int32
-  encoding : TextEncoding
-  reserved_bytes : Int32
+pub(all) struct BtreeLayout {
+  kind : PageKind
+  pointers : ByteRange
+  content_start : Int32
+  first_freeblock : Int32
+  fragment_count : Int32
+  right_child : UInt32?
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ByteRange {
+  start : Int32
+  len : Int32
+}
+
+pub struct Database {
+  header : FileHeader
+  page_count : Int32
+  // private fields
+}
+pub fn Database::allocation_map(Self) -> PageMap
+pub fn Database::page(Self, Int64) -> Page raise PageError
+pub fn Database::special_page_kind(Self, Int32) -> PageKind?
+
+pub(all) struct FileHeader {
+  magic : BytesView
+  page_size : Int32
+  write_version : Int32
+  read_version : Int32
+  reserved_bytes : Int32
+  max_payload_fraction : Int32
+  min_payload_fraction : Int32
+  leaf_payload_fraction : Int32
+  change_counter : UInt32
+  page_count : UInt32
+  freelist_trunk : UInt32
+  freelist_count : UInt32
+  schema_cookie : UInt32
+  schema_format : UInt32
+  suggested_cache_size : Int32
+  largest_root_page : UInt32
+  encoding : TextEncoding
+  user_version : Int32
+  incremental_vacuum : UInt32
+  application_id : UInt32
+  expansion : BytesView
+  version_valid_for : UInt32
+  sqlite_version : UInt32
+}
+
+pub(all) struct Page {
+  id : Int32
+  bytes : BytesView
+  usable_size : Int32
+}
+pub fn Page::usable_bytes(Self) -> BytesView raise PageError
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PageAllocation {
+  Unreferenced
+  Referenced
+  Free
+  Conflicting
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PageKind {
+  InteriorTable
+  LeafTable
+  InteriorIndex
+  LeafIndex
+  Overflow
+  FreelistTrunk
+  FreelistLeaf
+  Ptrmap
+  Lock
+  Unknown(Int32)
+}
+
+pub struct PageMap {
+  // private fields
+}
+pub fn PageMap::allocation(Self, Int32) -> PageAllocation raise PageError
+pub fn PageMap::mark(Self, Int32, PageAllocation) -> Unit raise PageError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TextEncoding {

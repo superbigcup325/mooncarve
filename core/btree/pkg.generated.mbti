@@ -1,0 +1,77 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/btree"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/set",
+  "superbigcup325/mooncarve/core/page",
+  "superbigcup325/mooncarve/core/record",
+}
+
+// Values
+pub fn cell_at(@page.Page, Int32) -> CellRef raise @record.RecordError
+
+pub fn live_cell_extents(@page.Page) -> Array[CellRef]
+
+pub fn live_rowids(TableWalk) -> @set.Set[Int64]
+
+pub fn scan_live_cells(@page.Page) -> CellScan
+
+pub fn walk_table(@page.Database, Int64) -> TableWalk
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CellRef {
+  page : Int32
+  offset : Int32
+  len : Int32
+}
+
+pub(all) struct CellScan {
+  extents : Array[CellRef]
+  diagnostics : Array[Diagnostic]
+}
+
+#derive(@debug.Debug)
+pub(all) struct Diagnostic {
+  page : Int64
+  offset : Int32?
+  issue : WalkIssue
+}
+
+pub(all) struct Row {
+  rowid : Int64
+  cell : CellRef
+  record : @record.Record
+}
+
+pub struct TableWalk {
+  rows : Array[Row]
+  diagnostics : Array[Diagnostic]
+  btree_pages : @set.Set[Int32]
+  overflow_pages : @set.Set[Int32]
+  overflow_records : Int32
+  overflow_failures : Int32
+  // private fields
+}
+
+#derive(@debug.Debug)
+pub(all) enum WalkIssue {
+  InvalidPage(@page.PageError)
+  UnexpectedPageKind(@page.PageKind)
+  RepeatedPage(Int32)
+  RepeatedCell
+  RepeatedRowid(Int64)
+  InvalidCell(@record.RecordError)
+  OverflowEarlyEnd(Int32)
+  OverflowPage(UInt32)
+  OverflowCycle(Int32)
+  OverflowTail(Int32, UInt32)
+  OverflowTooLarge(Int32)
+}
+
+// Type aliases
+
+// Traits

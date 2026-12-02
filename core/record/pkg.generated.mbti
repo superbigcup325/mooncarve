@@ -1,17 +1,70 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "superbigcup325/mooncarve/core/record"
 
+import {
+  "moonbitlang/core/debug",
+  "superbigcup325/mooncarve/core/page",
+}
+
 // Values
+pub fn decode_record(BytesView, @page.TextEncoding) -> Record raise RecordError
+
+pub fn decode_record_header(BytesView) -> RecordHeader raise RecordError
+
+pub fn decode_sqlite_varint(BytesView, Int32) -> (Int64, Int32) raise RecordError
+
 pub fn decode_varint(Bytes, Int32) -> (Int64, Int32) raise RecordError
 
+pub fn serial_type_of(Int64) -> SerialType raise RecordError
+
 // Errors
+#derive(@debug.Debug)
 pub(all) suberror RecordError {
   Truncated(Int32, Int32)
   BadSerialType(Int32)
   BadHeaderLength(Int32, Int32)
+  BadHeaderSize(Int64)
+  BadSerialCode(Int64)
+  TooManyColumns(Int32)
+  BadText(Int32)
+  TrailingBytes(Int32, Int32)
+  BadCellOffset(Int32)
+  BadPayloadSize(Int64)
+  BadCellPage
 }
 
 // Types and methods
+pub(all) struct Record {
+  header : RecordHeader
+  values : Array[Value]
+  raw : BytesView
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RecordHeader {
+  len : Int32
+  columns : Array[SerialType]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SerialType {
+  Null
+  Integer(Int32)
+  Real
+  Zero
+  One
+  Blob(Int32)
+  Text(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Value {
+  Null
+  Integer(Int64)
+  Real(Double)
+  Blob(Bytes)
+  Text(String)
+}
 
 // Type aliases
 
