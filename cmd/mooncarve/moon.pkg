@@ -1,0 +1,14 @@
+// Native CLI. The only impure part of the project: it opens the file, asks the
+// core for a report and writes it out.
+
+import {
+  "superbigcup325/mooncarve/core",
+  "superbigcup325/mooncarve/core/report",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/env",
+}
+
+supported_targets = "native+wasm"
+
+pkgtype(kind: "executable")

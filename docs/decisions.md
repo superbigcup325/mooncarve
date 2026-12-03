@@ -104,3 +104,30 @@ and why.
 Rejected: one flat error enum in `core` — every layer would carry codes for
 failures it cannot produce; exit 1 for everything — a script cannot then tell
 "nothing recovered" from "not a SQLite file".
+
+## D11 Carving reads in-page freeblocks; freed pages are counted, not carved
+
+A record is only carved from a freeblock on a page that a table b-tree still
+references. There the live cell extents are known cell by cell, so the
+complement is exact and a candidate can be required to tile its freed slot to
+the byte. A page returned to the freelist has no b-tree header and no freeblock
+chain: there is no structural anchor left, and scanning it is the pattern match
+D2 rejects and the re-balancing false positive the roadmap names. Those pages
+are walked, counted and reported, not carved.
+
+Accepted cost, measured on the fixtures: deleting a third of the rows from a
+small-page table can empty whole leaf pages, so that third lands in the freelist
+and is out of scope until freed-page carving arrives with a live-rowid check.
+In-page fixtures: 84.6% recall, 100% precision, zero live rows re-reported.
+Freed-page fixtures: 7.6% recall over 2592 deleted rows. The metric table prints
+both rows separately rather than one average.
+
+A second limit is structural rather than deferred: the freeblock's four metadata
+bytes overwrite the cell's payload-size and rowid varints, so a recovered record
+usually has no rowid and its payload starts inside the slot. `rowid` is reported
+as `null`; a record whose tail does not land on the slot boundary is dropped, and
+a slot with more than one valid tiling is dropped as ambiguous.
+
+Rejected for this milestone: scanning freelist pages and marking everything
+`Guessed` (an unanchored claim, and the exact false-positive class in D2);
+recovering a rowid by trying every varint length (it would invent identifiers).

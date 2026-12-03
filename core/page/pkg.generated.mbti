@@ -10,6 +10,8 @@ pub fn btree_kind_of(Int32) -> PageKind
 
 pub fn btree_layout(Page) -> BtreeLayout raise PageError
 
+pub fn free_blocks(Page) -> Array[ByteRange] raise PageError
+
 pub fn free_regions(Page) -> Array[ByteRange] raise PageError
 
 pub fn open_database(Bytes) -> Database raise PageError

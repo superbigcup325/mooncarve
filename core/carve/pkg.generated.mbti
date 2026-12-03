@@ -1,0 +1,90 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/carve"
+
+import {
+  "moonbitlang/core/debug",
+  "superbigcup325/mooncarve/core/page",
+  "superbigcup325/mooncarve/core/record",
+}
+
+// Values
+pub fn carve(@page.Database) -> CarveResult
+
+pub fn tables_of(@page.Database) -> Array[TableRef]
+
+// Errors
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) enum CarveIssue {
+  UnreadablePage(Int32, @page.PageError)
+  IncompleteLiveMap(Int32)
+  BadFreeBlocks(Int32, @page.PageError)
+  UnknownSchema(String)
+  ColumnMismatch(Int32, Int32, Int32)
+  OutsideLiveExtents(Int32, Int32, Int32)
+  AmbiguousSlot(Int32, Int32, Int32)
+}
+
+pub(all) struct CarveResult {
+  records : Array[CarvedRecord]
+  diagnostics : Array[CarveIssue]
+  stats : CarveStats
+}
+
+pub(all) struct CarveStats {
+  mut tables : Int32
+  mut pages_scanned : Int32
+  mut blocks_seen : Int32
+  mut blocks_accepted : Int32
+  mut blocks_rejected : Int32
+}
+
+pub(all) struct CarvedRecord {
+  table : String
+  rowid : Int64?
+  tier : RecoveryTier
+  confidence : Confidence
+  state : RecordState
+  basis : String
+  provenance : Array[Provenance]
+  columns : Array[@record.Value]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Confidence {
+  High
+  Medium
+  Low
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Provenance {
+  page : Int32
+  offset : Int32
+  len : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RecordState {
+  Current
+  Superseded
+  Deleted
+  Guessed
+  RowidReused
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RecoveryTier {
+  Full
+  Fragment
+}
+
+pub(all) struct TableRef {
+  name : String
+  root : Int64
+}
+
+// Type aliases
+
+// Traits

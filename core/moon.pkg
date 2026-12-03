@@ -1,0 +1,11 @@
+// The single orchestration entry: a Source port, and `analyze`, which turns a
+// byte stream into a report. Pure: the port is supplied by the binding.
+
+import {
+  "superbigcup325/mooncarve/core/page",
+  "superbigcup325/mooncarve/core/btree",
+  "superbigcup325/mooncarve/core/freelist",
+  "superbigcup325/mooncarve/core/carve",
+  "superbigcup325/mooncarve/core/report",
+  "moonbitlang/core/debug",
+}

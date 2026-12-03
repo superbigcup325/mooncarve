@@ -1,0 +1,50 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/report"
+
+import {
+  "moonbitlang/core/debug",
+  "superbigcup325/mooncarve/core/carve",
+}
+
+// Values
+pub fn render(Report, Bool) -> String
+
+pub fn rfc3339_from_millis(UInt64) -> String
+
+pub fn sha256_hex(Bytes) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  category : String
+  page : Int32?
+  offset : Int32?
+  message : String
+}
+
+pub(all) struct PageStats {
+  count : Int32
+  btree : Int32
+  overflow : Int32
+  freelist_trunk : Int32
+  freelist_leaf : Int32
+  orphan : Int32
+}
+
+pub(all) struct Report {
+  generated_at : String
+  input_name : String
+  input_size : Int32
+  input_sha256 : String
+  pages : PageStats
+  diagnostics : Array[Diagnostic]
+  recovered : Array[@carve.CarvedRecord]
+  fragments : Array[@carve.CarvedRecord]
+  carve : @carve.CarveStats
+}
+
+// Type aliases
+
+// Traits

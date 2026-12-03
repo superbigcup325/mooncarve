@@ -81,3 +81,25 @@ jobs:
           }
           assert len(errors) == 3 and all(error["category"] == "Format" for error in errors)
           PY
+
+  carve-mvp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain version
+        run: |
+          moon version --all
+          moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
+      - name: Generate fixtures with ground truth
+        run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+      - name: Carve metrics (fails on live_reread, prints denominators)
+        run: moon run cmd/verify -- carve tests/fixtures/data/deleted
+      - name: Report is deterministic
+        run: |
+          moon run cmd/mooncarve -- report tests/fixtures/data/deleted/512_utf-8_single.db --no-timestamp -o "$RUNNER_TEMP/a.json"
+          moon run cmd/mooncarve -- report tests/fixtures/data/deleted/512_utf-8_single.db --no-timestamp -o "$RUNNER_TEMP/b.json"
+          cmp "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json"

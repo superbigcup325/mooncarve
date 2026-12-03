@@ -96,6 +96,28 @@ moon run cmd/verify -- carve    tests/fixtures/data/deleted
 | `carve` | prints precision and recall with denominators, `live_reread = 0` |
 | Gate A | the two numbers exist and are quotable without reading code |
 
+**Landed 2026-12-03 (MVP).** `core/freelist` walks the chain and is checked
+against the header; `core/carve` carves in-page freeblocks with a tail-aligned
+exact-tiling test; `cmd/verify freelist` and `cmd/verify carve` print the tables
+below; `core/report` renders JSON with SHA-256; `cmd/mooncarve report` is the
+native entry.
+
+Measured on 40 delete fixtures (`gen.py`, seed 20261202), independently
+recomputed from the report JSON:
+
+| Scenario | Deleted | Recovered | Precision | Recall | live_reread |
+|---|---|---|---|---|---|
+| `in_page` (26 fixtures, `freelist_count = 0`) | 4104 | 3476 | 100% | 84.6% | 0 |
+| `freed_pages` (10 fixtures, deletes emptied pages) | 2592 | 197 | 100% | 7.6% | 0 |
+| `freelist` (4 fixtures, table emptied) | 4424 | 0 | n/a | 0% | 0 |
+
+The scenario label comes from the file after the delete, not from the intent of
+the test: on 512-byte pages a third of the rows can empty whole leaf pages, and
+those rows sit in the freelist rather than in a hole. `core/carve` carves the
+hole case only; freed pages are walked, counted and reported (see D11). That is
+the gap the next milestone has to close, and the table exists to keep it visible
+instead of averaging it away.
+
 **Risk** — exact tiling rejects more than expected and recall looks bad.
 Response: publish the number. Relaxing the rule is a correctness regression
 (D3), not a schedule fix.
@@ -211,25 +233,31 @@ Order when a sprint actually slips:
 The page → record → b-tree → freelist → carving → report → CLI chain is not cut.
 There is no project without carving and the zero-live-re-read rule.
 
-## Status, 2026-12-02 (S1 landed)
+## Status, 2026-12-03 (S1 + MVP landed)
 
 | Area | State |
 |---|---|
 | module manifest, Apache-2.0, NOTICE, README | delivered |
 | CI: `check --deny-warn`, fmt diff, `test --target all`, interface diff | delivered |
-| CI: `decode-fixtures` job (fixed-seed regeneration, corrupt exit code) | delivered |
-| `core/page`: header, page size, encoding, page kinds, page map, `free_regions` | delivered |
+| CI: `decode-fixtures` and `carve-mvp` jobs | delivered (local runs; GitHub Actions not exercised yet) |
+| `core/page`: header, page kinds, page map, `free_regions`, `free_blocks` | delivered |
 | `core/record`: varint, serial types, record header, column decode, UTF-16 | delivered |
 | `core/btree`: table walk, cell extents, `cell_at`, overflow chains, `live_rowids` | delivered |
-| `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 36 delete copies (output not committed) | delivered |
-| `cmd/verify decode`: 36 databases, 20052 rows, `mismatches = 0`; corrupt exit 2 | delivered |
-| `core/freelist`, `core/carve` | not started (S2) |
-| `core/` root package (`Source`, `analyze`), `core/wal`, `core/journal`, `core/report`, `cmd/mooncarve`, `web/` | not started (S3/S4) |
+| `core/freelist`: trunk/leaf walk, header cross-check, diagnostics | delivered |
+| `core/carve`: in-page freeblocks, tail-aligned exact tiling, dedupe, tier/confidence/state with `basis` | delivered |
+| `core/report`: deterministic JSON, SHA-256, RFC 3339 from millis | delivered |
+| `core/` root package: `Source` port, `analyze` | delivered |
+| `cmd/mooncarve report`: JSON to stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
+| `cmd/verify`: `decode`, `freelist`, `carve` | delivered |
+| `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 40 delete images with ground truth | delivered (output not committed) |
+| freed-page carving, fragments, `--fragments`, index pages | not started |
+| `core/wal`, `core/journal`, HTML report, browser entry | not started (S3/S4) |
 
-Measured at landing: 21 tests green on wasm, wasm-gc, js and native; 36
-byte-flipped files produce no abort; harness output byte-identical across two
-runs; core line coverage 225/295 (76%).
+Measured at landing: 25 tests green on wasm, wasm-gc, js and native; 40 delete
+fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches
+`hashlib` on every fixture; core line coverage reported by `moon coverage`.
 
-Known gaps: `WITHOUT ROWID` tables and `ALTER TABLE` default backfill are not
-compared; the cross-table page-ownership audit and the freelist trunk/leaf walk
-are S2 work.
+Known gaps: only in-page freeblocks are carved (freed pages are counted, not
+carved); a recovered record usually has no rowid, because the freeblock header
+overwrites the cell header; `WITHOUT ROWID` tables and `ALTER TABLE` default
+backfill are not compared; `--fragments` prints a notice and reports nothing.

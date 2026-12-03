@@ -1,0 +1,49 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/freelist"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/set",
+  "superbigcup325/mooncarve/core/page",
+}
+
+// Values
+pub fn unreachable_pages(@page.Database, @set.Set[Int32]) -> Int32
+
+pub fn walk_freelist(@page.Database) -> FreelistWalk
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct FreelistEntry {
+  page : Int32
+  role : FreelistRole
+}
+
+#derive(@debug.Debug)
+pub(all) enum FreelistIssue {
+  InvalidTrunk(@page.PageError)
+  RepeatedTrunk(Int32)
+  BadLeafCount(UInt32, Int32)
+  BadLeafPage(UInt32, Int32)
+  RepeatedLeaf(Int32)
+  DeclaredCount(Int32, Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FreelistRole {
+  Trunk
+  Leaf
+}
+
+pub(all) struct FreelistWalk {
+  pages : Array[FreelistEntry]
+  trunks : Int32
+  leaves : Int32
+  diagnostics : Array[FreelistIssue]
+}
+
+// Type aliases
+
+// Traits

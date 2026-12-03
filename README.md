@@ -8,21 +8,26 @@ CLI and a browser page that never uploads your file.
 the freeblocks inside a page, so a row deleted into a page hole stays invisible.
 MoonCarve reads both, and every recovered record carries where it came from.
 
-> Status: **sprint 1 of 4** (one month, December cycle). Page and record
-> decoding are partly in place; the b-tree walk, carving, WAL/journal overlay and
-> the report layer are not. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> Status: **MVP works** (sprint 2 of 4). `mooncarve report` reads a database,
+> carves the rows deleted into page freeblocks and writes a deterministic JSON
+> report with provenance; on the fixtures it keeps 100% precision and recovers
+> 84.6% of in-page deletions with zero live rows re-reported. Freed pages,
+> WAL/journal overlay, the HTML report and the browser entry are not in yet — see
+> [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it does
 
-| Capability | Notes |
-|---|---|
-| Structural diagnosis | header, page kinds, b-tree integrity, freelist counts, WAL state |
-| Live record reading | table b-tree walk, all serial types, overflow chains |
-| Freelist recovery | trunk/leaf page walk with cycle and bounds guards |
-| In-page carving | freeblocks and unallocated regions; a record is accepted only when it tiles the freed slot exactly |
-| Provenance | every recovered record carries page, offset and frame numbers |
-| Reproducible report | JSON + self-contained HTML, SHA-256 of the input, deterministic ordering |
-| WAL and rollback journal | WAL frames by commit boundary; rollback journal replayed for `DELETE` mode |
+| Capability | State | Notes |
+|---|---|---|
+| Structural diagnosis | shipped | header, page kinds, page ownership map |
+| Live record reading | shipped | table b-tree walk, all serial types, overflow chains |
+| Freelist accounting | shipped | trunk/leaf walk with cycle and bounds guards, checked against the header |
+| In-page carving | shipped | a record is accepted only when it tiles the freed slot exactly; nothing is guessed |
+| Provenance | shipped | every recovered record carries page, offset and length |
+| Reproducible report | shipped (JSON) | SHA-256 of the input, sorted output, `--no-timestamp` for byte comparison |
+| Rebuild into `.db` | planned | full rows and fragments in separate tables |
+| WAL and rollback journal | planned | WAL frames by commit boundary; rollback journal replayed for `DELETE` mode |
+| HTML report, browser entry | planned | self-contained page, no upload |
 
 ## What it does not do
 

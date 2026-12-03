@@ -1,0 +1,8 @@
+// Evidence report: deterministic JSON over an analysis result.
+
+import {
+  "superbigcup325/mooncarve/core/record",
+  "superbigcup325/mooncarve/core/carve",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/hex",
+}

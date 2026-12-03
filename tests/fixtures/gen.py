@@ -75,6 +75,86 @@ def field(value):
     raise TypeError(type(value))
 
 
+DELETE_PREDICATE = "rowid % 3 = 0 OR rowid < 0"
+
+# Four images become the "the whole table was freed" scenario: it is out of the
+# MVP's carve scope, and the metric table has to show that gap instead of hiding
+# it behind a better-looking average.
+FREELIST_IMAGES = (
+    "512_utf-8_many",
+    "4096_utf-16le_many",
+    "65536_utf-8_many_overflow",
+    "512_utf-16be_many_overflow",
+)
+
+
+def table_columns(db, table):
+    quoted = '"' + table.replace('"', '""') + '"'
+    return [
+        {"name": name, "declared_type": declared, "pk": pk}
+        for _, name, declared, _, _, pk in db.execute(f"PRAGMA table_info({quoted})")
+    ]
+
+
+def payload_fields(columns, values):
+    """The shape the record payload has on disk.
+
+    An INTEGER PRIMARY KEY column is stored as NULL in the record; its value
+    lives in the cell header as the rowid. Carving reads payloads, so ground
+    truth has to use the same shape or nothing would ever match.
+    """
+    pk = next((i for i, column in enumerate(columns) if column["pk"]), None)
+    return [["null"] if i == pk else field(value) for i, value in enumerate(values)]
+
+
+def table_rows(db, table):
+    quoted = '"' + table.replace('"', '""') + '"'
+    columns = table_columns(db, table)
+    return [
+        {"rowid": str(rowid), "fields": payload_fields(columns, values)}
+        for rowid, *values in db.execute(f"SELECT rowid, * FROM {quoted} ORDER BY rowid")
+    ]
+
+
+def write_truth(image, target, scenario):
+    """Copy an image, delete rows from the copy, and describe the result."""
+    shutil.copyfile(image, target)
+    with closing(sqlite3.connect(target)) as db, db:
+        db.execute("PRAGMA secure_delete=OFF")
+        before = table_rows(db, "samples")
+        if scenario == "freelist":
+            doomed = before
+            db.execute('DELETE FROM "samples"')
+        else:
+            doomed = [
+                row
+                for row in before
+                if int(row["rowid"]) % 3 == 0 or int(row["rowid"]) < 0
+            ]
+            db.execute(f'DELETE FROM "samples" WHERE {DELETE_PREDICATE}')
+        db.commit()
+        # Label by what actually happened: on small pages a third of the rows can
+        # empty whole leaf pages, and those rows are then in the freelist, not in
+        # an in-page hole. Reporting them as "in_page" would flatter the numbers.
+        freed = db.execute("PRAGMA freelist_count").fetchone()[0]
+        if scenario == "freelist":
+            label = "freelist"
+        elif freed == 0:
+            label = "in_page"
+        else:
+            label = "freed_pages"
+        return {
+            "scenario": label,
+            "table": "samples",
+            "deleted_rows": doomed,
+            "live_rows": table_rows(db, "samples"),
+            "samples": {
+                "page_count": db.execute("PRAGMA page_count").fetchone()[0],
+                "freelist_count": db.execute("PRAGMA freelist_count").fetchone()[0],
+            },
+        }
+
+
 def oracle(db, page_size, encoding, scenario):
     integrity = db.execute("PRAGMA integrity_check").fetchall()
     if integrity != [("ok",)]:
@@ -132,6 +212,7 @@ def generate(out, seed):
         (out / name).mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     count = 0
+    deleted_count = 0
     with TemporaryDirectory(dir=out) as temporary:
         temp = Path(temporary)
         for page_size in PAGE_SIZES:
@@ -145,13 +226,21 @@ def generate(out, seed):
                         encoding="utf-8",
                     )
 
-                    # Keep paired images with recoverable deletes for the S2 corpus.
-                    deleted = temp / "deleted.db"
-                    shutil.copyfile(image, deleted)
-                    with closing(sqlite3.connect(deleted)) as db, db:
-                        db.execute("PRAGMA secure_delete=OFF")
-                        db.execute("DELETE FROM samples WHERE rowid % 3 = 0 OR rowid < 0")
-                    deleted.replace(out / "deleted" / image.name)
+                    # Ground truth for the carve metrics: an in-page delete always,
+                    # plus a whole-table delete for the images listed above.
+                    for suffix, kind in (
+                        ("", "in_page"),
+                        ("_freelist", "freelist"),
+                    ):
+                        if kind == "freelist" and name not in FREELIST_IMAGES:
+                            continue
+                        stem = f"{name}{suffix}"
+                        truth = write_truth(image, out / "deleted" / f"{stem}.db", kind)
+                        (out / "deleted" / f"{stem}.json").write_text(
+                            json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
+                            encoding="utf-8",
+                        )
+                        deleted_count += 1
                     image.replace(out / "ok" / image.name)
                     count += 1
 
@@ -159,7 +248,10 @@ def generate(out, seed):
     (out / "corrupt" / "truncated.db").write_bytes(base[:len(base) // 2])
     (out / "corrupt" / "bad_magic.db").write_bytes(b"!" + base[1:])
     (out / "corrupt" / "bad_page_size.db").write_bytes(base[:16] + b"\x03\xe8" + base[18:])
-    print(f"generated {count} ok, 3 corrupt, {count} expectations, {count} deleted (seed {seed})")
+    print(
+        f"generated {count} ok, 3 corrupt, {count} expectations, "
+        f"{deleted_count} deleted images with ground truth (seed {seed})"
+    )
 
 
 def main():

@@ -2,6 +2,9 @@
 package "superbigcup325/mooncarve/cmd/verify"
 
 // Values
+pub async fn carve_directory(String) -> Int32
+
+pub async fn freelist_directory(String) -> Int32
 
 // Errors
 

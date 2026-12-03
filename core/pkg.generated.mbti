@@ -1,0 +1,52 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core"
+
+import {
+  "moonbitlang/core/debug",
+  "superbigcup325/mooncarve/core/page",
+  "superbigcup325/mooncarve/core/report",
+}
+
+// Values
+pub fn[S : Source] analyze(S, AnalyzeOptions) -> @report.Report raise AnalyzeError
+
+pub fn analyze_bytes(Bytes, AnalyzeOptions) -> @report.Report raise AnalyzeError
+
+pub fn[S : Source] read_all(S) -> Bytes raise SourceError
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror AnalyzeError {
+  Source(SourceError)
+  Format(@page.PageError)
+  Unsupported(String)
+}
+
+#derive(@debug.Debug)
+pub(all) suberror SourceError {
+  OutOfRange(UInt64, Int32)
+  ShortRead(UInt64, Int32, Int32)
+}
+
+// Types and methods
+pub(all) struct AnalyzeOptions {
+  input_name : String
+  mut no_timestamp : Bool
+  mut timestamp : String
+  mut include_fragments : Bool
+}
+pub fn AnalyzeOptions::new(String) -> Self
+
+pub(all) struct BytesSource {
+  data : Bytes
+}
+pub fn BytesSource::from_bytes(Bytes) -> Self
+pub impl Source for BytesSource
+
+// Type aliases
+
+// Traits
+pub(open) trait Source {
+  fn size(Self) -> UInt64
+  fn read(Self, UInt64, Int32) -> Bytes raise SourceError
+}

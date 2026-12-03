@@ -95,6 +95,14 @@ end on a zero next-pointer are rejected rather than truncated, so a record is
 never reported from a chain whose length cannot be established — S2 can relax
 that to a `Medium` confidence once `basis` exists.
 
+Carving (MVP): `core/carve` reads only freeblocks on pages still reachable from a
+table b-tree, and accepts a record only when it ends exactly on the slot's last
+byte. The freeblock header's four bytes overwrite the freed cell's payload-size
+and rowid varints, so the payload begins inside the slot; the start offset is
+found by requiring the whole decode to consume the slot, and more than one tiling
+start drops the slot as ambiguous. That is also why a recovered record usually
+carries `"rowid": null` — the report says so instead of guessing.
+
 ## 4 The one port
 
 ```moonbit

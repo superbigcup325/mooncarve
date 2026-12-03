@@ -1,18 +1,46 @@
 ///|
 async fn main {
   let args = @env.args()
-  guard args[:] is [_, "decode", directory] else {
-    println("usage: moon run cmd/verify -- decode <dir>")
-    @env.exit(1)
-  }
-  let status = verify_directory(directory) catch {
-    error => {
-      log_error("", "Input", @debug.to_string(error), None, None)
-      1
+  match args[:] {
+    [_, "decode", directory] => {
+      let status = verify_directory(directory) catch {
+        error => {
+          log_error("", "Input", @debug.to_string(error), None, None)
+          1
+        }
+      }
+      if status != 0 {
+        @env.exit(status)
+      }
     }
-  }
-  if status != 0 {
-    @env.exit(status)
+    [_, "freelist", directory] => {
+      let status = freelist_directory(directory) catch {
+        error => {
+          log_error("", "Input", @debug.to_string(error), None, None)
+          1
+        }
+      }
+      if status != 0 {
+        @env.exit(status)
+      }
+    }
+    [_, "carve", directory] => {
+      let status = carve_directory(directory) catch {
+        error => {
+          log_error("", "Input", @debug.to_string(error), None, None)
+          1
+        }
+      }
+      if status != 0 {
+        @env.exit(status)
+      }
+    }
+    _ => {
+      println("usage: moon run cmd/verify -- decode <dir>")
+      println("       moon run cmd/verify -- freelist <dir>")
+      println("       moon run cmd/verify -- carve  <deleted-dir>")
+      @env.exit(1)
+    }
   }
 }
 

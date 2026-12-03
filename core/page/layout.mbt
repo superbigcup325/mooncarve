@@ -133,3 +133,29 @@ pub fn free_regions(page : Page) -> Array[ByteRange] raise PageError {
   }
   ranges
 }
+
+///|
+/// Each freeblock in ascending page offset, header included, coalescing
+/// nothing. Carving needs the individual freed slots: the exact-tiling test is
+/// per slot, so a merged range cannot be used.
+pub fn free_blocks(page : Page) -> Array[ByteRange] raise PageError {
+  let layout = btree_layout(page)
+  let bytes = page.usable_bytes()
+  let blocks : Array[ByteRange] = []
+  let mut offset = layout.first_freeblock
+  let mut min_offset = layout.content_start
+  while offset != 0 {
+    if offset < min_offset || offset > bytes.length() - 4 {
+      raise BadFreeblock(offset)
+    }
+    let next = read_u16(bytes, offset)
+    let size = read_u16(bytes, offset + 2)
+    if size < 4 || size > bytes.length() - offset {
+      raise BadFreeblock(offset)
+    }
+    blocks.push({ start: offset, len: size, })
+    min_offset = offset + size
+    offset = next
+  }
+  blocks
+}
