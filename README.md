@@ -8,12 +8,13 @@ CLI and a browser page that never uploads your file.
 the freeblocks inside a page, so a row deleted into a page hole stays invisible.
 MoonCarve reads both, and every recovered record carries where it came from.
 
-> Status: **MVP works** (sprint 2 of 4). `mooncarve report` reads a database,
+> Status: **S1–S3 work** (sprint 3 of 4). `mooncarve report` reads a database,
 > carves rows deleted into page freeblocks *and* rows left on freed pages, and
-> writes a deterministic JSON or self-contained HTML report with provenance. On
-> the fixtures: 100% precision, 84.6% recall on in-page deletions, 93.4% when a
-> whole table was deleted, and zero live rows re-reported. WAL/journal overlay
-> and the browser entry are not in yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
+> applies the `-wal` and `-journal` sidecars, and writes a deterministic JSON or
+> self-contained HTML report with provenance. On the fixtures: 100% precision,
+> 100% recall where the evidence is a WAL or journal, 84.6% for in-page
+> deletions, 93.4% when a whole table was deleted, zero live rows re-reported.
+> The browser entry is not in yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it does
 
@@ -22,6 +23,7 @@ MoonCarve reads both, and every recovered record carries where it came from.
 | Structural diagnosis | shipped | header, page kinds, page ownership map |
 | Live record reading | shipped | table b-tree walk, all serial types, overflow chains |
 | Freelist accounting | shipped | trunk/leaf walk with cycle and bounds guards, checked against the header |
+| WAL and journal overlay | shipped | committed frames are the current view; older versions are carved and classified `deleted` / `superseded` |
 | Freed-page recovery | shipped | freed leaf pages still hold their cells; the table is inferred from the schema and rows whose rowid is live are dropped |
 | In-page carving | shipped | a record is accepted only when it tiles the freed slot exactly; nothing is guessed |
 | Provenance | shipped | every recovered record carries page, offset and length |

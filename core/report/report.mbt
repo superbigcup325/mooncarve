@@ -22,6 +22,20 @@ pub(all) struct PageStats {
 }
 
 ///|
+
+///|
+/// What the sidecar files contributed. Zeroes mean "no sidecar next to the
+/// database", which is not the same as "a sidecar that said nothing".
+#derive(Eq, @debug.Debug)
+pub(all) struct Overlay {
+  wal_frames : Int32
+  wal_commits : Int32
+  wal_dropped : Int32
+  journal_records : Int32
+  base_images_replaced : Int32
+}
+
+///|
 pub(all) struct Report {
   generated_at : String
   input_name : String
@@ -32,6 +46,7 @@ pub(all) struct Report {
   recovered : Array[@carve.CarvedRecord]
   fragments : Array[@carve.CarvedRecord]
   carve : @carve.CarveStats
+  overlay : Overlay
 }
 
 ///|
@@ -255,6 +270,28 @@ pub fn render(report : Report, no_timestamp : Bool) -> String {
   put_number(out, "blocks_accepted", report.carve.blocks_accepted)
   out.write_char(',')
   put_number(out, "blocks_rejected", report.carve.blocks_rejected)
+  out.write_char(',')
+  put_number(out, "freed_pages_scanned", report.carve.freed_pages_scanned)
+  out.write_char(',')
+  put_number(out, "freed_records", report.carve.freed_records)
+  out.write_char(',')
+  put_number(out, "live_rowid_rejected", report.carve.live_rowid_rejected)
+  out.write_char(',')
+  put_number(out, "history_pages_scanned", report.carve.history_pages_scanned)
+  out.write_char(',')
+  put_number(out, "history_records", report.carve.history_records)
+  out.write_char(',')
+  put_number(out, "superseded_records", report.carve.superseded_records)
+  out.write_string("},\"overlay\":{")
+  put_number(out, "wal_frames", report.overlay.wal_frames)
+  out.write_char(',')
+  put_number(out, "wal_commits", report.overlay.wal_commits)
+  out.write_char(',')
+  put_number(out, "wal_dropped", report.overlay.wal_dropped)
+  out.write_char(',')
+  put_number(out, "journal_records", report.overlay.journal_records)
+  out.write_char(',')
+  put_number(out, "base_images_replaced", report.overlay.base_images_replaced)
   out.write_string("},\"diagnostics\":[")
   for i, diagnostic in report.diagnostics {
     if i > 0 {

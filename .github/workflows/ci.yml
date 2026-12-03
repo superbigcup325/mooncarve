@@ -96,6 +96,10 @@ jobs:
           moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
       - name: Generate fixtures with ground truth
         run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+      - name: Sidecars parse (WAL and rollback journal)
+        run: |
+          moon run cmd/verify -- wal tests/fixtures/data/deleted
+          moon run cmd/verify -- journal tests/fixtures/data/deleted
       - name: Carve metrics (fails on live_reread, prints denominators)
         run: moon run cmd/verify -- carve tests/fixtures/data/deleted
       - name: HTML report stays offline

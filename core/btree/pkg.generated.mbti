@@ -15,6 +15,8 @@ pub fn live_cell_extents(@page.Page) -> Array[CellRef]
 
 pub fn live_rowids(TableWalk) -> @set.Set[Int64]
 
+pub fn read_cells(@page.Page, @page.TextEncoding) -> Array[CellData]
+
 pub fn scan_live_cells(@page.Page) -> CellScan
 
 pub fn walk_table(@page.Database, Int64) -> TableWalk
@@ -22,6 +24,12 @@ pub fn walk_table(@page.Database, Int64) -> TableWalk
 // Errors
 
 // Types and methods
+pub(all) struct CellData {
+  rowid : Int64?
+  record : @record.Record
+  cell : CellRef
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CellRef {
   page : Int32

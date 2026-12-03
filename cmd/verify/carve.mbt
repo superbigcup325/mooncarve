@@ -145,7 +145,9 @@ pub async fn carve_directory(directory : String) -> Int32 {
       }
     }
     databases += 1
-    let records = analyze_records(name, image) catch {
+    let wal = sidecar("\{directory}/\{name}-wal")
+    let journal = sidecar("\{directory}/\{name}-journal")
+    let records = analyze_records(name, image, wal, journal) catch {
       error => {
         log_error(name, category_of(error), detail_of(error), None, None)
         failed = true
@@ -230,9 +232,22 @@ fn detail_of(error : @core.AnalyzeError) -> String {
 fn analyze_records(
   name : String,
   image : Bytes,
+  wal : Bytes?,
+  journal : Bytes?,
 ) -> Array[@carve.CarvedRecord] raise @core.AnalyzeError {
   let options = @core.AnalyzeOptions::new(name)
   options.no_timestamp = true
-  let report = @core.analyze(@core.BytesSource::from_bytes(image), options)
+  let report = @core.analyze_sources({ base: image, wal, journal, }, options)
   report.recovered
+}
+
+///|
+/// Read a sidecar if the fixture has one; a missing file is not an error, it
+/// just means this image keeps its evidence elsewhere.
+async fn sidecar(path : String) -> Bytes? {
+  if @fs.exists(path) {
+    Some(@fs.read_binary(path) catch { _ => return None })
+  } else {
+    None
+  }
 }

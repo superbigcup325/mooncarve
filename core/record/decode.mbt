@@ -159,3 +159,33 @@ pub fn decode_record(
   }
   { header, values, raw: bytes, }
 }
+
+///|
+/// Bytes one column of this serial type occupies in the record body.
+pub fn body_size(serial : SerialType) -> Int32 {
+  match serial {
+    Null => 0
+    Zero => 0
+    One => 0
+    Integer(size) => size
+    Real => 8
+    Blob(len) => len
+    Text(len) => len
+  }
+}
+
+///|
+/// Total length of the record starting at byte 0, header included. Carving uses
+/// this to walk a freed slot record by record: with the length known from the
+/// record's own header, a slot can only be tiled in one way per start offset.
+pub fn record_length(bytes : BytesView) -> Int32? {
+  let header = decode_record_header(bytes) catch { _ => return None }
+  let mut total = header.len
+  for serial in header.columns {
+    total += body_size(serial)
+  }
+  if total > bytes.length() {
+    return None
+  }
+  Some(total)
+}

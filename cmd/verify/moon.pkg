@@ -3,6 +3,8 @@ import {
   "superbigcup325/mooncarve/core",
   "superbigcup325/mooncarve/core/carve",
   "superbigcup325/mooncarve/core/freelist",
+  "superbigcup325/mooncarve/core/wal",
+  "superbigcup325/mooncarve/core/journal",
   "superbigcup325/mooncarve/core/page",
   "superbigcup325/mooncarve/core/record",
   "superbigcup325/mooncarve/core/btree",

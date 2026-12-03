@@ -1,0 +1,6 @@
+// SQLite rollback journal layer: header, records, checksums.
+// Pure: no I/O.
+
+import {
+  "moonbitlang/core/debug",
+}

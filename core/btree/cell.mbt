@@ -190,3 +190,38 @@ pub fn scan_live_cells(page : @page.Page) -> CellScan {
 pub fn live_cell_extents(page : @page.Page) -> Array[CellRef] {
   scan_live_cells(page).extents
 }
+
+///|
+/// One cell decoded out of a page image the walk did not reach: a freed page, a
+/// WAL frame or a journal record. Cells whose payload continues in an overflow
+/// chain are skipped, because that chain lives in the database, not in the image.
+pub(all) struct CellData {
+  rowid : Int64?
+  record : @record.Record
+  cell : CellRef
+}
+
+///|
+pub fn read_cells(
+  page : @page.Page,
+  encoding : @page.TextEncoding,
+) -> Array[CellData] {
+  let out : Array[CellData] = []
+  let scan = match (Ok(scan_page(page)) catch { _ => Err(()) }) {
+    Ok(scan) => scan
+    Err(_) => return out
+  }
+  if scan.layout.kind != LeafTable {
+    return out
+  }
+  for cell in scan.cells {
+    if cell.overflow is Some(_) {
+      continue
+    }
+    let record = @record.decode_record(cell.inline_payload, encoding) catch {
+      _ => continue
+    }
+    out.push({ rowid: cell.rowid, record, cell: cell.location, })
+  }
+  out
+}

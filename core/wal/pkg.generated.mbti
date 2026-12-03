@@ -1,0 +1,46 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/wal"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn current_pages(Wal) -> Map[Int32, Bytes]
+
+pub fn history_pages(Wal) -> Array[(Int32, Bytes)]
+
+pub fn parse_wal(Bytes, Int32) -> Wal
+
+pub fn wal_checksum(BytesView, Bool, UInt64, UInt64) -> (UInt64, UInt64)
+
+// Errors
+
+// Types and methods
+pub(all) struct Wal {
+  header : WalHeader?
+  frames : Array[WalFrame]
+  dropped : Int32
+  diagnostics : Array[String]
+}
+
+pub(all) struct WalFrame {
+  index : Int32
+  page : Int32
+  commit_size : Int32
+  image : Bytes
+}
+
+#derive(@debug.Debug)
+pub(all) struct WalHeader {
+  big_endian : Bool
+  version : Int32
+  page_size : Int32
+  checkpoint : Int32
+  salt1 : UInt32
+  salt2 : UInt32
+}
+
+// Type aliases
+
+// Traits

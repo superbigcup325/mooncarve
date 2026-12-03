@@ -49,7 +49,7 @@ pub fn live_rowids(table : TableWalk) -> Set[Int64] {
 /// Iterative depth-first walk, in cell pointer order, then the right child.
 /// Retain rowids from readable live cell headers even if their payload fails.
 pub fn walk_table(database : @page.Database, root : Int64) -> TableWalk {
-  let rows = []
+  let rows : Array[Row] = []
   let diagnostics = []
   let btree_pages : Set[Int32] = Set([])
   let overflow_pages : Set[Int32] = Set([])

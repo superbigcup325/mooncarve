@@ -6,6 +6,10 @@ pub async fn carve_directory(String) -> Int32
 
 pub async fn freelist_directory(String) -> Int32
 
+pub async fn journal_directory(String) -> Int32
+
+pub async fn wal_directory(String) -> Int32
+
 // Errors
 
 // Types and methods

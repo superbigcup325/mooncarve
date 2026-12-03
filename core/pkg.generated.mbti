@@ -12,6 +12,8 @@ pub fn[S : Source] analyze(S, AnalyzeOptions) -> @report.Report raise AnalyzeErr
 
 pub fn analyze_bytes(Bytes, AnalyzeOptions) -> @report.Report raise AnalyzeError
 
+pub fn analyze_sources(Sources, AnalyzeOptions) -> @report.Report raise AnalyzeError
+
 pub fn[S : Source] read_all(S) -> Bytes raise SourceError
 
 // Errors
@@ -42,6 +44,12 @@ pub(all) struct BytesSource {
 }
 pub fn BytesSource::from_bytes(Bytes) -> Self
 pub impl Source for BytesSource
+
+pub(all) struct Sources {
+  base : Bytes
+  wal : Bytes?
+  journal : Bytes?
+}
 
 // Type aliases
 

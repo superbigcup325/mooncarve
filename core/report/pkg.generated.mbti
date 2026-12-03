@@ -26,6 +26,15 @@ pub(all) struct Diagnostic {
   message : String
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct Overlay {
+  wal_frames : Int32
+  wal_commits : Int32
+  wal_dropped : Int32
+  journal_records : Int32
+  base_images_replaced : Int32
+}
+
 pub(all) struct PageStats {
   count : Int32
   btree : Int32
@@ -45,6 +54,7 @@ pub(all) struct Report {
   recovered : Array[@carve.CarvedRecord]
   fragments : Array[@carve.CarvedRecord]
   carve : @carve.CarveStats
+  overlay : Overlay
 }
 
 // Type aliases

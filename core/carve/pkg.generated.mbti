@@ -9,7 +9,7 @@ import {
 }
 
 // Values
-pub fn carve(@page.Database) -> CarveResult
+pub fn carve(@page.Database, Array[HistoryImage]) -> CarveResult
 
 pub fn tables_of(@page.Database) -> Array[TableRef]
 
@@ -46,11 +46,14 @@ pub(all) struct CarveStats {
   mut freed_pages_scanned : Int32
   mut freed_records : Int32
   mut live_rowid_rejected : Int32
+  mut history_pages_scanned : Int32
+  mut history_records : Int32
+  mut superseded_records : Int32
 }
 
 pub(all) struct CarvedRecord {
   table : String
-  rowid : Int64?
+  mut rowid : Int64?
   tier : RecoveryTier
   confidence : Confidence
   state : RecordState
@@ -64,6 +67,12 @@ pub(all) enum Confidence {
   High
   Medium
   Low
+}
+
+pub(all) struct HistoryImage {
+  page : Int32
+  image : Bytes
+  source : String
 }
 
 #derive(Eq, @debug.Debug)

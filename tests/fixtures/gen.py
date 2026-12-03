@@ -88,6 +88,158 @@ FREELIST_IMAGES = (
 )
 
 
+# WAL images are produced for real: the delete is committed into a `-wal` that is
+# never checkpointed. The salts are then rewritten to a fixed value (and the
+# checksums recomputed) so two generator runs produce identical bytes.
+WAL_IMAGES = ("4096_utf-8_many", "512_utf-8_many", "4096_utf-16le_many")
+
+# Journal images are built from real page images: the journal holds the pages as
+# they were before the delete, the database holds them as they are after it,
+# which is what a crash between commit and journal unlink leaves behind.
+JOURNAL_IMAGES = ("512_utf-8_many", "4096_utf-16be_many")
+
+
+def wal_checksum(data, big_endian, s0=0, s1=0):
+    for offset in range(0, len(data) - 7, 8):
+        chunk = data[offset:offset + 8]
+        order = ">I" if big_endian else "<I"
+        x0 = struct.unpack(order, chunk[:4])[0]
+        x1 = struct.unpack(order, chunk[4:])[0]
+        s0 = (s0 + x0 + s1) & 0xFFFFFFFF
+        s1 = (s1 + x1 + s0) & 0xFFFFFFFF
+    return s0, s1
+
+
+def normalize_wal(path, salt1=0x11111111, salt2=0x22222222):
+    """Rewrite the volatile salts and recompute every checksum."""
+    raw = bytearray(path.read_bytes())
+    magic = struct.unpack(">I", raw[:4])[0]
+    big_endian = magic == 0x377F0683
+    page_size = struct.unpack(">I", raw[8:12])[0]
+    raw[16:20] = salt1.to_bytes(4, "big")
+    raw[20:24] = salt2.to_bytes(4, "big")
+    s0, s1 = wal_checksum(bytes(raw[:24]), big_endian)
+    raw[24:28] = s0.to_bytes(4, "big")
+    raw[28:32] = s1.to_bytes(4, "big")
+    offset = 32
+    frame = 24 + page_size
+    while offset + frame <= len(raw):
+        raw[offset + 8:offset + 12] = salt1.to_bytes(4, "big")
+        raw[offset + 12:offset + 16] = salt2.to_bytes(4, "big")
+        c0, c1 = wal_checksum(bytes(raw[offset:offset + 8]), big_endian, s0, s1)
+        d0, d1 = wal_checksum(bytes(raw[offset + 24:offset + frame]), big_endian, c0, c1)
+        raw[offset + 16:offset + 20] = d0.to_bytes(4, "big")
+        raw[offset + 20:offset + 24] = d1.to_bytes(4, "big")
+        s0, s1 = d0, d1
+        offset += frame
+    path.write_bytes(bytes(raw))
+
+
+def write_wal_truth(image, directory, stem):
+    """Delete rows while they live in a WAL that is never checkpointed."""
+    work = directory / f"{stem}.work.db"
+    target = directory / f"{stem}.db"
+    shutil.copyfile(image, work)
+    with closing(sqlite3.connect(work)) as db:
+        db.execute("PRAGMA secure_delete=OFF")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        if db.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower() != "wal":
+            raise ValueError(f"{stem}: could not enter WAL mode")
+        before = table_rows(db, "samples")
+        doomed = [
+            row for row in before if int(row["rowid"]) % 3 == 0 or int(row["rowid"]) < 0
+        ]
+        db.execute(f'DELETE FROM "samples" WHERE {DELETE_PREDICATE}')
+        db.commit()
+        live = table_rows(db, "samples")
+        page_count = db.execute("PRAGMA page_count").fetchone()[0]
+        # Copy both files while the connection still owns the WAL: closing it
+        # would checkpoint the delete into the database and leave nothing stale.
+        shutil.copyfile(work, target)
+        shutil.copyfile(f"{work}-wal", directory / f"{stem}.db-wal")
+    work.unlink(missing_ok=True)
+    Path(f"{work}-wal").unlink(missing_ok=True)
+    normalize_wal(directory / f"{stem}.db-wal")
+    return {
+        "scenario": "wal",
+        "table": "samples",
+        "deleted_rows": doomed,
+        "live_rows": live,
+        "samples": {
+            "page_count": page_count,
+            "wal_pages": len(payload_bytes(directory / f"{stem}.db-wal")),
+        },
+    }
+
+
+def payload_bytes(path):
+    """Page numbers carried by a WAL, for the truth summary."""
+    raw = path.read_bytes()
+    page_size = struct.unpack(">I", raw[8:12])[0]
+    frame = 24 + page_size
+    pages = []
+    for offset in range(32, len(raw) - frame + 1, frame):
+        pages.append(struct.unpack(">I", raw[offset:offset + 4])[0])
+    return sorted(set(pages))
+
+
+def journal_record(checksum_nonce, page_size, page, image):
+    payload = page.to_bytes(4, "big") + image
+    checksum = checksum_nonce
+    offset = page_size - 200
+    while offset > 0:
+        checksum = (checksum + image[offset]) & 0xFFFFFFFF
+        offset -= 200
+    return payload + checksum.to_bytes(4, "big")
+
+
+def write_journal_truth(image, directory, stem, nonce=0x33333333, sector=512):
+    """Delete rows, then keep the pages as they were before the delete in a
+    journal beside the database: the state a crash after commit leaves."""
+    original = Path(image).read_bytes()
+    page_size = struct.unpack(">H", original[16:18])[0]
+    target = directory / f"{stem}.db"
+    shutil.copyfile(image, target)
+    with closing(sqlite3.connect(target)) as db, db:
+        db.execute("PRAGMA secure_delete=OFF")
+        before = table_rows(db, "samples")
+        doomed = [
+            row for row in before if int(row["rowid"]) % 3 == 0 or int(row["rowid"]) < 0
+        ]
+        db.execute(f'DELETE FROM "samples" WHERE {DELETE_PREDICATE}')
+        live = table_rows(db, "samples")
+    after = target.read_bytes()
+    pages = min(len(original), len(after)) // page_size
+    records = b""
+    changed = 0
+    for index in range(1, pages + 1):
+        offset = (index - 1) * page_size
+        before_image = original[offset:offset + page_size]
+        if before_image == after[offset:offset + page_size]:
+            continue
+        records += journal_record(nonce, page_size, index, before_image)
+        changed += 1
+    header = struct.pack(
+        ">IIIIIII",
+        0xD9D505F9,
+        0x20A163D7,
+        changed,
+        nonce,
+        pages,
+        sector,
+        page_size,
+    )
+    header += b"\x00" * (sector - len(header))
+    (directory / f"{stem}.db-journal").write_bytes(header + records)
+    return {
+        "scenario": "journal",
+        "table": "samples",
+        "deleted_rows": doomed,
+        "live_rows": live,
+        "samples": {"page_count": pages, "journal_records": changed},
+    }
+
+
 def table_columns(db, table):
     quoted = '"' + table.replace('"', '""') + '"'
     return [
@@ -243,6 +395,25 @@ def generate(out, seed):
                         deleted_count += 1
                     image.replace(out / "ok" / image.name)
                     count += 1
+
+    # Sidecar images: the same delete, but the evidence lives in a WAL or a
+    # rollback journal rather than in a page hole.
+    for name in WAL_IMAGES:
+        truth = write_wal_truth(out / "ok" / f"{name}.db", out / "deleted", f"{name}_wal")
+        (out / "deleted" / f"{name}_wal.json").write_text(
+            json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        deleted_count += 1
+    for name in JOURNAL_IMAGES:
+        truth = write_journal_truth(
+            out / "ok" / f"{name}.db", out / "deleted", f"{name}_journal"
+        )
+        (out / "deleted" / f"{name}_journal.json").write_text(
+            json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        deleted_count += 1
 
     base = (out / "ok" / "512_utf-8_many_overflow.db").read_bytes()
     (out / "corrupt" / "truncated.db").write_bytes(base[:len(base) // 2])

@@ -206,6 +206,18 @@ pub fn render_html(report : Report, no_timestamp : Bool) -> String {
     escape_html(report.generated_at, out)
     out.write_string("</p>\n")
   }
+  let sidecars = report.overlay.wal_frames + report.overlay.journal_records
+  if sidecars > 0 {
+    out.write_string("<p class=sub>overlay: ")
+    out.write_string(report.overlay.wal_frames.to_string())
+    out.write_string(" WAL frames in ")
+    out.write_string(report.overlay.wal_commits.to_string())
+    out.write_string(" commits, ")
+    out.write_string(report.overlay.journal_records.to_string())
+    out.write_string(" journal records · ")
+    out.write_string(report.carve.history_records.to_string())
+    out.write_string(" rows came from another version of a page</p>\n")
+  }
   out.write_string("<div class=cards>\n")
   html_card("pages", report.pages.count, out)
   html_card("b-tree pages", report.pages.btree, out)
@@ -215,6 +227,10 @@ pub fn render_html(report : Report, no_timestamp : Bool) -> String {
     out,
   )
   html_card("recovered rows", report.recovered.length(), out)
+  if sidecars > 0 {
+    html_card("from history", report.carve.history_records, out)
+    html_card("superseded rows", report.carve.superseded_records, out)
+  }
   html_card("diagnostics", report.diagnostics.length(), out)
   out.write_string("</div>\n")
   out.write_string("<h2>Recovered records</h2>\n")

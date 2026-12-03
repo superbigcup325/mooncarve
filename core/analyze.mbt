@@ -80,6 +80,15 @@ pub fn AnalyzeOptions::new(input_name : String) -> AnalyzeOptions {
 }
 
 ///|
+/// The bytes an analysis runs on: the database plus whichever sidecars the
+/// binding found next to it.
+pub(all) struct Sources {
+  base : Bytes
+  wal : Bytes?
+  journal : Bytes?
+}
+
+///|
 /// Read a whole stream. Bounded on purpose: a 4 GiB ceiling keeps the offset to
 /// `Int` conversion honest and matches the browser entry's capacity story.
 pub fn[S : Source] read_all(source : S) -> Bytes raise SourceError {
@@ -192,13 +201,151 @@ fn diagnostic_of_freelist(
 }
 
 ///|
+/// Apply page overlays to a base image: the result is the bytes a reader sees
+/// once those versions are taken into account.
+fn apply_overlay(
+  base : Bytes,
+  page_size : Int32,
+  overlays : Map[Int32, Bytes],
+  total_pages : Int32,
+) -> Bytes {
+  // In WAL mode the main file can be shorter than the database: newer pages
+  // live only in the WAL, and the last commit's size says how long the view is.
+  let length = total_pages * page_size
+  let out : Array[Byte] = Array::make(length, b'\x00')
+  for i in 0..<base.length() {
+    if i < length {
+      out[i] = base[i]
+    }
+  }
+  for id in overlays.keys() {
+    let offset = (id - 1) * page_size
+    if offset < 0 || offset + page_size > length {
+      continue
+    }
+    let image = overlays[id]
+    for i in 0..<page_size {
+      if i < image.length() {
+        out[offset + i] = image[i]
+      }
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
 /// Analyze in-memory bytes. The heavy lifting lives in the layer packages; this
-/// function only sequences them and projects the result into a report.
+/// function sequences them and projects the result into a report.
 pub fn analyze_bytes(
   bytes : Bytes,
   options : AnalyzeOptions,
 ) -> @report.Report raise AnalyzeError {
-  let database = @page.open_database(bytes) catch {
+  analyze_sources({ base: bytes, wal: None, journal: None, }, options)
+}
+
+///|
+/// Analyze the database together with its sidecars. The current view is the base
+/// image with the WAL's committed frames applied; every other version of a page
+/// (older WAL frames, the base image of a page the WAL replaced, journal
+/// records) is handed to the carver as history.
+pub fn analyze_sources(
+  sources : Sources,
+  options : AnalyzeOptions,
+) -> @report.Report raise AnalyzeError {
+  let base_database = @page.open_database(sources.base) catch {
+    error => raise Format(error)
+  }
+  let page_size = base_database.header.page_size
+  let overlays : Map[Int32, Bytes] = Map([])
+  let history : Array[@carve.HistoryImage] = []
+  let extra : Array[@report.Diagnostic] = []
+  let mut wal_frames = 0
+  let mut wal_commits = 0
+  let mut wal_dropped = 0
+  let mut journal_records = 0
+  let mut base_replaced = 0
+  match sources.wal {
+    Some(bytes) => {
+      let wal = @wal.parse_wal(bytes, page_size)
+      wal_frames = wal.frames.length()
+      wal_dropped = wal.dropped
+      for frame in wal.frames {
+        if frame.commit_size != 0 {
+          wal_commits += 1
+        }
+      }
+      for diagnostic in wal.diagnostics {
+        extra.push({
+          category: "Format",
+          page: None,
+          offset: None,
+          message: "\{diagnostic}",
+        })
+      }
+      let current = @wal.current_pages(wal)
+      for id in current.keys() {
+        overlays.set(id, current[id])
+      }
+      for entry in @wal.history_pages(wal) {
+        history.push({ page: entry.0, image: entry.1, source: "wal", })
+      }
+      // The base image of a page the WAL replaced is an older version too.
+      for id in overlays.keys() {
+        let page = base_database.page(id.to_int64()) catch { _ => continue }
+        let base_image = page.bytes.to_owned()
+        if base_image != overlays[id] {
+          base_replaced += 1
+          history.push({ page: id, image: base_image, source: "wal_base", })
+        }
+      }
+    }
+    None => ()
+  }
+  match sources.journal {
+    Some(bytes) => {
+      let journal = @journal.parse_journal(bytes, page_size)
+      journal_records = journal.records.length()
+      for diagnostic in journal.diagnostics {
+        extra.push({
+          category: "Format",
+          page: None,
+          offset: None,
+          message: "\{diagnostic}",
+        })
+      }
+      for record in journal.records {
+        let current = base_database.page(record.page.to_int64()) catch {
+          _ => continue
+        }
+        if current.bytes.to_owned() != record.image {
+          history.push({
+            page: record.page,
+            image: record.image,
+            source: "journal",
+          })
+        }
+      }
+    }
+    None => ()
+  }
+  let mut total_pages = sources.base.length() / page_size
+  let mut wal_commit_pages = 0
+  match sources.wal {
+    Some(bytes) => {
+      let wal = @wal.parse_wal(bytes, page_size)
+      for frame in wal.frames {
+        if frame.commit_size > wal_commit_pages {
+          wal_commit_pages = frame.commit_size
+        }
+      }
+    }
+    None => ()
+  }
+  if wal_commit_pages > total_pages {
+    total_pages = wal_commit_pages
+  }
+  let view = apply_overlay(sources.base, page_size, overlays, total_pages)
+  let database = @page.open_database(view) catch {
     error => raise Format(error)
   }
   let allocation = database.allocation_map()
@@ -244,8 +391,11 @@ pub fn analyze_bytes(
       }
     }
   }
-  let carved = @carve.carve(database)
+  let carved = @carve.carve(database, history)
   let diagnostics = []
+  for diagnostic in extra {
+    diagnostics.push(diagnostic)
+  }
   for issue in carved.diagnostics {
     diagnostics.push(diagnostic_of(issue))
   }
@@ -255,8 +405,8 @@ pub fn analyze_bytes(
   {
     generated_at: options.timestamp,
     input_name: options.input_name,
-    input_size: bytes.length(),
-    input_sha256: @report.sha256_hex(bytes),
+    input_size: sources.base.length(),
+    input_sha256: @report.sha256_hex(sources.base),
     pages: {
       count: database.page_count,
       btree: btree_pages.length(),
@@ -269,6 +419,13 @@ pub fn analyze_bytes(
     recovered: carved.records,
     fragments: [],
     carve: carved.stats,
+    overlay: {
+      wal_frames,
+      wal_commits,
+      wal_dropped,
+      journal_records,
+      base_images_replaced: base_replaced,
+    },
   }
 }
 

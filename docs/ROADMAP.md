@@ -236,7 +236,7 @@ Order when a sprint actually slips:
 The page → record → b-tree → freelist → carving → report → CLI chain is not cut.
 There is no project without carving and the zero-live-re-read rule.
 
-## Status, 2026-12-03 (S1 + MVP landed)
+## Status, 2026-12-03 (S1 + S2 + S3 landed)
 
 | Area | State |
 |---|---|
@@ -247,22 +247,25 @@ There is no project without carving and the zero-live-re-read rule.
 | `core/record`: varint, serial types, record header, column decode, UTF-16 | delivered |
 | `core/btree`: table walk, cell extents, `cell_at`, overflow chains, `live_rowids` | delivered |
 | `core/freelist`: trunk/leaf walk, header cross-check, diagnostics | delivered |
+| `core/wal`: header and frame parsing, running checksums, commit boundaries | delivered |
+| `core/journal`: header, records, checksums, torn-journal tolerance | delivered |
 | `core/carve`: in-page freeblocks, tail-aligned exact tiling, dedupe, tier/confidence/state with `basis` | delivered |
 | `core/report`: deterministic JSON, SHA-256, RFC 3339 from millis | delivered |
 | `core/` root package: `Source` port, `analyze` | delivered |
 | `cmd/mooncarve report`: JSON or `--html`, stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
-| `cmd/verify`: `decode`, `freelist`, `carve` | delivered |
+| `cmd/verify`: `decode`, `freelist`, `wal`, `journal`, `carve` | delivered |
 | `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 40 delete images with ground truth | delivered (output not committed) |
 | freed-page carving (schema-attributed, live-rowid guarded) | delivered |
 | fragments, `--fragments`, index pages | not started |
-| `core/wal`, `core/journal`, browser entry | not started (S3/S4) |
+| browser entry | not started (S4) |
 
 Measured at landing: 25 tests green on wasm, wasm-gc, js and native; 40 delete
 fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches
 `hashlib` on every fixture; core line coverage reported by `moon coverage`.
 
 Known gaps: hole records usually carry no rowid (the freeblock header overwrites
-the cell header), so they are excluded from rowid-based accounting; freed pages
-whose rows fit two tables are dropped rather than attributed; `WITHOUT ROWID`
-tables and `ALTER TABLE` default backfill are not compared; `--fragments` prints a
-notice and reports nothing.
+the cell header) unless another pass recovers the same row; freed pages whose rows
+fit two tables are dropped rather than attributed; `freelist` and `freed_pages`
+scenarios still lose rows SQLite relocated into live pages; `WITHOUT ROWID` tables
+and `ALTER TABLE` default backfill are not compared; `--fragments` prints a notice
+and reports nothing.

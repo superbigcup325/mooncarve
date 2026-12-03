@@ -103,6 +103,13 @@ found by requiring the whole decode to consume the slot, and more than one tilin
 start drops the slot as ambiguous. That is also why a hole record usually carries
 `"rowid": null` — the report says so instead of guessing.
 
+Sidecars: `core/wal` and `core/journal` parse `-wal` and `-journal` without I/O.
+The analyzer builds the current view (base plus committed WAL frames, resized to
+the last commit's page count) and hands every other page version to the carver as
+a history image; classification against the live view decides `deleted` versus
+`superseded`. A torn WAL or journal stops at the first inconsistent frame or
+record and keeps what it validated.
+
 Pass 2 reads pages the freelist owns and nothing references. A freed leaf page
 keeps its header, cell array and cells, so its rows still carry rowids; the table
 is inferred from the schema — a unique serial-type signature of a live row, or a

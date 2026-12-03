@@ -138,3 +138,31 @@ byte runs (pattern matching, D2); attributing a freed page by column count alone
 when two tables share that count (silently mislabels rows); reporting an
 unattributed row under a synthetic table name (a consumer cannot tell it apart
 from a real table).
+
+## D12 A WAL frame and a journal record are versions, not pages to scan
+
+The current view is the base image with the WAL's committed frames applied. Every
+other version of a page becomes a *history image* for the carver: older frames,
+the base image of a page the WAL replaced, and the journal's pre-image records.
+A history image is read as the leaf page it still is — cells and rowids intact —
+and each row is classified against the current view: absent from it means
+`deleted`, present with a different payload means `superseded`, present with the
+same payload is dropped.
+
+This matters because the naive reading is wrong in both directions. Without the
+overlay, a WAL-mode database reports the state of its last checkpoint and calls
+rows current that the user already deleted. With a blind scan of the `-wal` file,
+every older frame looks like deleted data, including rows that are still live.
+Comparing versions against the view gives 100% precision and 100% recall on the
+WAL fixtures, and the same code path covers the journal case.
+
+A freed slot is now tiled record by record instead of demanding that one record
+fill it: each record's header gives its length, the walk must land exactly on the
+slot boundary, and more than one tiling still means the slot is ambiguous. That
+change was forced by measurement — the single-record rule produced 624 spurious
+rows on the sidecar fixtures, all of them shifted parses of multi-record slots.
+
+Rejected: replaying the journal to a pre-transaction state and reporting that as
+the database (it invents a state the file does not have); trusting uncommitted
+WAL frames (a torn WAL's tail is exactly what a crash leaves); using the `-shm`
+file (it is a cache, not evidence).

@@ -1,0 +1,6 @@
+// SQLite WAL layer: header, frames, running checksums, commit boundaries.
+// Pure: no I/O.
+
+import {
+  "moonbitlang/core/debug",
+}

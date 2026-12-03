@@ -48,8 +48,9 @@ pub(all) struct Provenance {
 pub(all) struct CarvedRecord {
   table : String
   /// Page-hole records usually lose this: the freeblock header overwrites the
-  /// cell's payload-size and rowid varints. Freed-page records keep it.
-  rowid : Int64?
+  /// cell's payload-size and rowid varints. Freed-page and history records keep
+  /// it, and a later pass fills it in when the same row turns up twice.
+  mut rowid : Int64?
   tier : RecoveryTier
   confidence : Confidence
   state : RecordState
@@ -92,6 +93,19 @@ pub(all) struct CarveStats {
   mut freed_pages_scanned : Int32
   mut freed_records : Int32
   mut live_rowid_rejected : Int32
+  mut history_pages_scanned : Int32
+  mut history_records : Int32
+  mut superseded_records : Int32
+}
+
+///|
+/// One page image from another version of the file: a WAL frame, a rollback
+/// journal record, or the base image of a page the WAL has since replaced.
+pub(all) struct HistoryImage {
+  page : Int32
+  image : Bytes
+  /// `"wal"` or `"journal"`; goes into `basis` so a reader can tell them apart.
+  source : String
 }
 
 ///|
@@ -304,35 +318,149 @@ fn overlaps(
 }
 
 ///|
-/// Try every start offset inside a freed slot. The freed cell's own header
-/// (payload size, rowid) sat before the payload and the freeblock header
-/// overwrote it, so the payload begins somewhere inside the slot; a record only
-/// counts when it ends exactly on the slot boundary.
+/// A tiling of one freed slot: consecutive records that together cover it.
+priv struct Tiling {
+  records : Array[(Int32, @record.Record)]
+}
+
+///|
+/// Walk a slot record by record from `start`. Each record's own header says how
+/// long it is, so the walk is deterministic; it only counts as a tiling when the
+/// last record ends exactly on the slot boundary.
+fn walk_slot(
+  bytes : BytesView,
+  start : Int32,
+  slot_end : Int32,
+  encoding : @page.TextEncoding,
+  column_count : Int32,
+) -> Tiling? {
+  let records : Array[(Int32, @record.Record)] = []
+  let mut offset = start
+  while offset < slot_end {
+    let view = bytes[offset:slot_end]
+    let length = match @record.record_length(view) {
+      Some(length) => length
+      None => return None
+    }
+    if length <= 0 || offset + length > slot_end {
+      return None
+    }
+    let record = @record.decode_record(bytes[offset:offset + length], encoding) catch {
+      _ => return None
+    }
+    if record.values.length() != column_count {
+      return None
+    }
+    records.push((offset, record))
+    offset += length
+  }
+  if offset == slot_end && !records.is_empty() {
+    Some({ records, })
+  } else {
+    None
+  }
+}
+
+///|
+/// Every way this slot can be tiled. The freeblock header overwrote the first
+/// four bytes — the freed cell's payload size and rowid varints — so the walk may
+/// start anywhere after them; more than one tiling means the slot is ambiguous
+/// and nothing in it is reported.
 fn tile_slot(
   bytes : BytesView,
   slot_start : Int32,
   slot_end : Int32,
   encoding : @page.TextEncoding,
   column_count : Int32,
-) -> Array[(Int32, @record.Record)] {
-  let candidates : Array[(Int32, @record.Record)] = []
+) -> Array[Tiling] {
+  let tilings : Array[Tiling] = []
   let mut start = slot_start
   while start < slot_end {
-    let parsed : Result[@record.Record, Unit] = Ok(
-      @record.decode_record(bytes[start:slot_end], encoding),
-    ) catch {
-      _ => Err(())
-    }
-    match parsed {
-      Ok(record) =>
-        if record.values.length() == column_count {
-          candidates.push((start, record))
-        }
-      Err(_) => ()
+    match walk_slot(bytes, start, slot_end, encoding, column_count) {
+      Some(tiling) => tilings.push(tiling)
+      None => ()
     }
     start += 1
   }
-  candidates
+  tilings
+}
+
+///|
+/// Dedupe state. A row can be reached by more than one pass — a history image and
+/// a page hole hold the same bytes — so records are keyed by payload and the
+/// pass that knows the rowid fills it in rather than reporting the row twice.
+priv struct Seen {
+  by_key : Map[String, Int32]
+  by_payload : Map[String, Int32]
+}
+
+///|
+fn payload_key(table : String, columns : Array[@record.Value]) -> String {
+  table + "\u{1}" + column_key(columns)
+}
+
+///|
+fn record_key(
+  table : String,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+) -> String {
+  match rowid {
+    Some(rowid) =>
+      table + "\u{1}" + rowid.to_string() + "\u{1}" + column_key(columns)
+    None => payload_key(table, columns)
+  }
+}
+
+///|
+/// Fold a repeated sighting into the record that already exists. Returns true
+/// when the caller should not add a new record.
+fn merge_seen(
+  seen : Seen,
+  result : CarveResult,
+  table : String,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+  provenance : Provenance,
+) -> Bool {
+  let key = record_key(table, rowid, columns)
+  let index = match seen.by_key.get(key) {
+    Some(index) => Some(index)
+    None => seen.by_payload.get(payload_key(table, columns))
+  }
+  match index {
+    Some(index) => {
+      let existing = result.records[index]
+      existing.provenance.push(provenance)
+      if existing.rowid is None && rowid is Some(found) {
+        existing.rowid = Some(found)
+      }
+      seen.by_key.set(
+        record_key(table, existing.rowid, existing.columns),
+        index,
+      )
+      true
+    }
+    None => false
+  }
+}
+
+///|
+fn remember_seen(
+  seen : Seen,
+  result : CarveResult,
+  table : String,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+) -> Unit {
+  // Called after the push, so the record just added sits at length - 1.
+  let index = result.records.length() - 1
+  seen.by_key.set(record_key(table, rowid, columns), index)
+  let payload = payload_key(table, columns)
+  match seen.by_payload.get(payload) {
+    Some(_) => ()
+    None => seen.by_payload.set(payload, index)
+  }
 }
 
 ///|
@@ -342,7 +470,7 @@ fn carve_page_holes(
   work : TableWork,
   column_count : Int32,
   result : CarveResult,
-  seen : Map[String, Int32],
+  seen : Seen,
 ) -> Unit {
   let pages : Array[Int32] = []
   for id in work.walk.btree_pages {
@@ -401,44 +529,41 @@ fn carve_page_holes(
         result.stats.blocks_rejected += 1
         continue
       }
-      let candidates = tile_slot(
+      let tilings = tile_slot(
         bytes, slot_start, slot_end, encoding, column_count,
       )
-      if candidates.is_empty() {
+      if tilings.is_empty() {
         result.stats.blocks_rejected += 1
         continue
       }
-      if candidates.length() > 1 {
+      if tilings.length() > 1 {
         result.diagnostics.push(
-          AmbiguousSlot(id, block.start, candidates.length()),
+          AmbiguousSlot(id, block.start, tilings.length()),
         )
         result.stats.blocks_rejected += 1
         continue
       }
-      let (offset, record) = candidates[0]
-      let len = slot_end - offset
-      let key = work.name + "\u{1}" + column_key(record.values)
-      match seen.get(key) {
-        Some(index) => {
-          let existing = result.records[index]
-          existing.provenance.push({ page: id, offset, len, })
-          result.stats.blocks_rejected += 1
+      result.stats.blocks_accepted += 1
+      let tiling = tilings[0]
+      for offset_record in tiling.records {
+        let (offset, record) = offset_record
+        let len = slot_end - offset
+        let provenance : Provenance = { page: id, offset, len, }
+        if merge_seen(seen, result, work.name, None, record.values, provenance) {
           continue
         }
-        None => ()
+        result.records.push({
+          table: work.name,
+          rowid: None,
+          tier: Full,
+          confidence: High,
+          state: Deleted,
+          basis: "exact_tiling,column_count,schema_match,inside_freeblock",
+          provenance: [provenance],
+          columns: record.values,
+        })
+        remember_seen(seen, result, work.name, None, record.values)
       }
-      seen.set(key, result.records.length())
-      result.records.push({
-        table: work.name,
-        rowid: None,
-        tier: Full,
-        confidence: High,
-        state: Deleted,
-        basis: "exact_tiling,column_count,schema_match,inside_freeblock",
-        provenance: [{ page: id, offset, len, }],
-        columns: record.values,
-      })
-      result.stats.blocks_accepted += 1
     }
   }
 }
@@ -484,7 +609,7 @@ fn carve_freed_pages(
   work : Array[TableWork],
   freelist : Array[@freelist.FreelistEntry],
   result : CarveResult,
-  seen : Map[String, Int32],
+  seen : Seen,
 ) -> Unit {
   for entry in freelist {
     if entry.role != Leaf {
@@ -528,21 +653,21 @@ fn carve_freed_pages(
       } else {
         "freed_page,cell_intact,rowid_recovered,table_inferred_by_column_count"
       }
-      let key = "\{table.name}\u{1}\{row.rowid.to_string()}\u{1}" +
-        column_key(row.record.values)
-      match seen.get(key) {
-        Some(index) => {
-          let existing = result.records[index]
-          existing.provenance.push({
-            page: row.cell.page,
-            offset: row.cell.offset,
-            len: row.cell.len,
-          })
-          continue
-        }
-        None => ()
+      let provenance : Provenance = {
+        page: row.cell.page,
+        offset: row.cell.offset,
+        len: row.cell.len,
       }
-      seen.set(key, result.records.length())
+      if merge_seen(
+          seen,
+          result,
+          table.name,
+          Some(row.rowid),
+          row.record.values,
+          provenance,
+        ) {
+        continue
+      }
       result.records.push({
         table: table.name,
         rowid: Some(row.rowid),
@@ -561,9 +686,115 @@ fn carve_freed_pages(
 }
 
 ///|
-/// Carve every table in the file, then the freed pages. Records are sorted by
-/// their first provenance entry so two runs over the same bytes agree.
-pub fn carve(database : @page.Database) -> CarveResult {
+/// Index of the payload each live row currently has, so a history image can tell
+/// "this row is still here unchanged" from "this row was updated".
+fn live_payload_index(work : Array[TableWork]) -> Map[String, String] {
+  let index : Map[String, String] = Map([])
+  for table in work {
+    for row in table.walk.rows {
+      index.set(
+        table.name + "\u{1}" + row.rowid.to_string(),
+        column_key(row.record.values),
+      )
+    }
+  }
+  index
+}
+
+///|
+/// Pass 3: rows that only exist in another version of a page. The rowid and the
+/// cell header survive in those images, so the only thing left to decide is
+/// whether the row is gone from the current view (deleted) or changed in it
+/// (superseded).
+fn carve_history(
+  database : @page.Database,
+  work : Array[TableWork],
+  images : Array[HistoryImage],
+  result : CarveResult,
+  seen : Seen,
+) -> Unit {
+  let payloads = live_payload_index(work)
+  for image in images {
+    let page : @page.Page = {
+      id: image.page,
+      bytes: image.image.exact_view(),
+      usable_size: database.header.page_size - database.header.reserved_bytes,
+    }
+    let layout = @page.btree_layout(page) catch { _ => continue }
+    if layout.kind != @page.LeafTable {
+      continue
+    }
+    let cells = @btree.read_cells(page, database.header.encoding)
+    if cells.is_empty() {
+      continue
+    }
+    result.stats.history_pages_scanned += 1
+    for cell in cells {
+      let rowid = match cell.rowid {
+        Some(rowid) => rowid
+        None => continue
+      }
+      let (table, _) = infer_table(work, cell.record.values)
+      let table = match table {
+        Some(table) => table
+        None => continue
+      }
+      let key = "\{table.name}\u{1}\{rowid.to_string()}"
+      let live = @btree.live_rowids(table.walk).contains(rowid)
+      let same_payload = match payloads.get(key) {
+        Some(current) => current == column_key(cell.record.values)
+        None => false
+      }
+      if live && same_payload {
+        // Still the current version of a live row: nothing was deleted here.
+        continue
+      }
+      let state = if live {
+        result.stats.superseded_records += 1
+        Superseded
+      } else {
+        Deleted
+      }
+      let provenance : Provenance = {
+        page: image.page,
+        offset: cell.cell.offset,
+        len: cell.cell.len,
+      }
+      if merge_seen(
+          seen,
+          result,
+          table.name,
+          Some(rowid),
+          cell.record.values,
+          provenance,
+        ) {
+        continue
+      }
+      result.records.push({
+        table: table.name,
+        rowid: Some(rowid),
+        tier: Full,
+        confidence: Medium,
+        state,
+        basis: "\{image.source}_superseded,cell_intact,rowid_recovered,table_inferred",
+        provenance: [provenance],
+        columns: cell.record.values,
+      })
+      remember_seen(seen, result, table.name, Some(rowid), cell.record.values)
+      result.stats.history_records += 1
+    }
+  }
+}
+
+///|
+/// Carve every table in the file, then the freed pages, then the other versions
+/// of pages handed in by the caller (WAL frames, journal records, replaced base
+/// pages). Records are sorted by their first provenance entry so two runs over
+/// the same bytes agree.
+pub fn carve(
+  database : @page.Database,
+  history : Array[HistoryImage],
+) -> CarveResult {
   let result : CarveResult = {
     records: [],
     diagnostics: [],
@@ -576,6 +807,9 @@ pub fn carve(database : @page.Database) -> CarveResult {
       freed_pages_scanned: 0,
       freed_records: 0,
       live_rowid_rejected: 0,
+      history_pages_scanned: 0,
+      history_records: 0,
+      superseded_records: 0,
     },
     referenced: Set([]),
   }
@@ -597,7 +831,7 @@ pub fn carve(database : @page.Database) -> CarveResult {
     }
     work.push({ name: table.name, walk, column_count, signature, })
   }
-  let seen : Map[String, Int32] = Map([])
+  let seen : Seen = { by_key: Map([]), by_payload: Map([]), }
   for table in work {
     if table.walk.rows.is_empty() {
       result.diagnostics.push(UnknownSchema(table.name))
@@ -613,6 +847,7 @@ pub fn carve(database : @page.Database) -> CarveResult {
   }
   let freelist = @freelist.walk_freelist(database)
   carve_freed_pages(database, work, freelist.pages, result, seen)
+  carve_history(database, work, history, result, seen)
   result.records.sort_by_key(record => {
     let first = record.provenance[0]
     (first.page.to_int64() << 32) | first.offset.to_int64()

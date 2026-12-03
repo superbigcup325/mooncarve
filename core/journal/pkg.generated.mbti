@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/journal"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_journal(Bytes, Int32) -> Journal
+
+// Errors
+
+// Types and methods
+pub(all) struct Journal {
+  header : JournalHeader?
+  records : Array[JournalRecord]
+  diagnostics : Array[String]
+}
+
+#derive(@debug.Debug)
+pub(all) struct JournalHeader {
+  declared_records : Int32
+  nonce : UInt32
+  initial_size : Int32
+  sector_size : Int32
+  page_size : Int32
+}
+
+pub(all) struct JournalRecord {
+  page : Int32
+  image : Bytes
+}
+
+// Type aliases
+
+// Traits

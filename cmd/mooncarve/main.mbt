@@ -62,12 +62,44 @@ async fn main {
       return
     }
   }
+  // Sidecars live next to the database; a recovery tool that ignored them would
+  // report the state of the last checkpoint and call it current.
+  let wal : Bytes? = if @fs.exists("\{path}-wal") {
+    Some(
+      @fs.read_binary("\{path}-wal") catch {
+        error => {
+          fail(
+            2,
+            "mooncarve: cannot read \{path}-wal: \{@debug.to_string(error)}",
+          )
+          return
+        }
+      },
+    )
+  } else {
+    None
+  }
+  let journal : Bytes? = if @fs.exists("\{path}-journal") {
+    Some(
+      @fs.read_binary("\{path}-journal") catch {
+        error => {
+          fail(
+            2,
+            "mooncarve: cannot read \{path}-journal: \{@debug.to_string(error)}",
+          )
+          return
+        }
+      },
+    )
+  } else {
+    None
+  }
   let options = @core.AnalyzeOptions::new(path)
   options.no_timestamp = no_timestamp
   options.include_fragments = fragments
   options.timestamp = @report.rfc3339_from_millis(@env.now())
   let outcome : Result[@report.Report, @core.AnalyzeError] = Ok(
-    @core.analyze(@core.BytesSource::from_bytes(bytes), options),
+    @core.analyze_sources({ base: bytes, wal, journal, }, options),
   ) catch {
     error => Err(error)
   }
