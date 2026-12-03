@@ -55,6 +55,15 @@ pub(all) struct Report {
   fragments : Array[@carve.CarvedRecord]
   carve : @carve.CarveStats
   overlay : Overlay
+  tables : Array[TableInfo]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TableInfo {
+  name : String
+  root : Int64
+  columns : Array[String]
+  without_rowid : Bool
 }
 
 // Type aliases

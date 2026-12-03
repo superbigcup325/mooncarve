@@ -11,6 +11,8 @@ import {
 // Values
 pub fn carve(@page.Database, Array[HistoryImage]) -> CarveResult
 
+pub fn column_names(String) -> Array[String]
+
 pub fn tables_of(@page.Database) -> Array[TableRef]
 
 // Errors
@@ -33,6 +35,7 @@ pub(all) enum CarveIssue {
 
 pub(all) struct CarveResult {
   records : Array[CarvedRecord]
+  schema : Array[TableRef]
   fragments : Array[CarvedRecord]
   diagnostics : Array[CarveIssue]
   stats : CarveStats

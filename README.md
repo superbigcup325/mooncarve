@@ -25,6 +25,7 @@ MoonCarve reads both, and every recovered record carries where it came from.
 | Live record reading | shipped | table b-tree walk, all serial types, overflow chains |
 | Freelist accounting | shipped | trunk/leaf walk with cycle and bounds guards, checked against the header |
 | WAL and journal overlay | shipped | committed frames are the current view; older versions are carved and classified `deleted` / `superseded` |
+| Export | shipped | `--csv` for spreadsheets, `--rebuild` for a real database whose rows SQLite itself can read back (flat columns named from the source DDL, rowids preserved when they survived, overflow chains written when a value is too big for a page) |
 | Fragments | shipped | a record cut by a broken overflow chain reports the columns that survived, `tier: fragment`, `confidence: low`, never mixed with full records |
 | Honest failures | shipped | `WITHOUT ROWID` tables and unreadable surfaces are diagnosed; a mutation suite asserts no mutant panics and every report is reproducible |
 | Freed-page recovery | shipped | freed leaf pages still hold their cells; the table is inferred from the schema and rows whose rowid is live are dropped |

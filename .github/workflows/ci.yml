@@ -119,6 +119,18 @@ jobs:
           PY
       - name: Mutants must not panic
         run: moon run cmd/verify -- fuzz tests/fixtures/data/ok 8
+      - name: Rebuilt database is readable by SQLite
+        run: |
+          moon run cmd/mooncarve -- report tests/fixtures/data/deleted/4096_utf-8_many_wal.db --no-timestamp --rebuild "$RUNNER_TEMP/rebuilt.db"
+          python3 - "$RUNNER_TEMP/rebuilt.db" tests/fixtures/data/deleted/4096_utf-8_many_wal.json <<'PY'
+          import json, sqlite3, sys
+          con = sqlite3.connect(sys.argv[1])
+          assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+          truth = json.load(open(sys.argv[2]))
+          have = {row[0] for row in con.execute("select rowid from samples")}
+          want = {int(row["rowid"]) for row in truth["deleted_rows"]}
+          assert have == want, (len(have), len(want))
+          PY
       - name: HTML report stays offline
         run: |
           moon run cmd/mooncarve -- report tests/fixtures/data/deleted/4096_utf-8_many.db --no-timestamp --html -o "$RUNNER_TEMP/report.html"

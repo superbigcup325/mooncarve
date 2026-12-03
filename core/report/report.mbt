@@ -36,6 +36,17 @@ pub(all) struct Overlay {
 }
 
 ///|
+/// A table the analysis saw, with the column names its DDL declares. Carried so a
+/// rebuild can name its columns instead of numbering them.
+#derive(Eq, @debug.Debug)
+pub(all) struct TableInfo {
+  name : String
+  root : Int64
+  columns : Array[String]
+  without_rowid : Bool
+}
+
+///|
 pub(all) struct Report {
   generated_at : String
   input_name : String
@@ -47,6 +58,8 @@ pub(all) struct Report {
   fragments : Array[@carve.CarvedRecord]
   carve : @carve.CarveStats
   overlay : Overlay
+  /// Sorted by name, so two runs agree.
+  tables : Array[TableInfo]
 }
 
 ///|
@@ -78,6 +91,34 @@ fn escape_json(text : String, out : StringBuilder) -> Unit {
           out.write_char(c)
         }
       }
+    }
+  }
+  out.write_char('"')
+}
+
+///|
+fn string_json_value(value : String, out : StringBuilder) -> Unit {
+  out.write_char('"')
+  for c in value {
+    match c {
+      '"' => out.write_string("\\\"")
+      '\\' => out.write_string("\\\\")
+      '\n' => out.write_string("\\n")
+      '\r' => out.write_string("\\r")
+      '\t' => out.write_string("\\t")
+      _ =>
+        if c.to_int() < 0x20 {
+          out.write_string("\\u00")
+          let hex : Array[Char] = [
+            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd',
+            'e', 'f',
+          ]
+          let code = c.to_int()
+          out.write_char(hex[code / 16 % 16])
+          out.write_char(hex[code % 16])
+        } else {
+          out.write_char(c)
+        }
     }
   }
   out.write_char('"')
@@ -282,7 +323,27 @@ pub fn render(report : Report, no_timestamp : Bool) -> String {
   put_number(out, "history_records", report.carve.history_records)
   out.write_char(',')
   put_number(out, "superseded_records", report.carve.superseded_records)
-  out.write_string("},\"overlay\":{")
+  out.write_string("},\"tables\":[")
+  for i, table in report.tables {
+    if i > 0 {
+      out.write_char(',')
+    }
+    out.write_string("{\"name\":")
+    string_json_value(table.name, out)
+    out.write_string(",\"root\":")
+    out.write_string(table.root.to_string())
+    out.write_string(",\"without_rowid\":")
+    out.write_string(if table.without_rowid { "true" } else { "false" })
+    out.write_string(",\"columns\":[")
+    for j, column in table.columns {
+      if j > 0 {
+        out.write_char(',')
+      }
+      string_json_value(column, out)
+    }
+    out.write_string("]}")
+  }
+  out.write_string("],\"overlay\":{")
   put_number(out, "wal_frames", report.overlay.wal_frames)
   out.write_char(',')
   put_number(out, "wal_commits", report.overlay.wal_commits)

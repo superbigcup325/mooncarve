@@ -1,0 +1,7 @@
+// Tabular export of carved records. Pure: values in, text out.
+
+import {
+  "superbigcup325/mooncarve/core/carve",
+  "superbigcup325/mooncarve/core/record",
+  "moonbitlang/core/encoding/hex",
+}

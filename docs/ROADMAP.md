@@ -171,6 +171,8 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
   delivered with the MVP: `report --html`
 - ~~browser entry: File API → `Source`, download of the report, no upload~~ —
   delivered: `web/`, byte-identical reports against the CLI (JSON, HTML, WAL)
+- ~~export path: `--csv` and a `.db` rebuild~~ — delivered; the rebuild is judged
+  by opening the result with SQLite and comparing rowids and values
 - browser entry: File API → `Source`, download of the report, no upload, single
   threaded
 - CLI polish: `-o`, `--html`, documented exit codes
@@ -261,6 +263,7 @@ There is no project without carving and the zero-live-re-read rule.
 | in-page carving of both freeblocks and the unallocated gap | delivered |
 | robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
 | truncated files tolerated (clamped to physical pages) with a diagnostic | delivered |
+| export: CSV, and a rebuilt database accepted by SQLite itself | delivered |
 | fragments (inline prefix of a cut record), index pages | fragments delivered; index pages not read |
 | browser entry (`web/`) | delivered |
 

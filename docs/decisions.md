@@ -247,3 +247,28 @@ never mixed.
 `--fragments` is gone with this change: fragments are always reported separately,
 so a flag that turned them on would be a flag that turned nothing.
 
+## D17 A rebuild is a database SQLite accepts, not a dump that looks like one
+
+`--rebuild` writes a complete database file from recovered rows: header, schema
+page, a b-tree per table, overflow chains for payloads that do not fit a page. The
+judge is SQLite itself — `PRAGMA integrity_check` on the result, and a comparison
+of rowids and values against the fixture's ground truth.
+
+Three rules follow from what a recovered row is:
+
+- **Rowids are kept, not regenerated.** A row that still has its rowid gets that
+  rowid back, including negative ones (a 9-byte varint whose last byte carries a
+  full eight bits). A row whose rowid the freeblock header ate gets the next free
+  one above the highest in its table, and the count is reported.
+- **One row per rowid.** Two records can carry the same rowid (a deleted version
+  and a superseded one); a database cannot hold both, so the first is kept and the
+  rest are counted as collapsed rather than silently dropped.
+- **Columns are named, not numbered, and untyped.** Names come from the source
+  DDL, which the report already carries; every column is declared without a type,
+  so SQLite keeps each value's own storage class (an integer stays an integer, a
+  blob stays a blob) instead of coercing it into an affinity nobody measured.
+
+Rejected: writing a `.sql` dump of INSERTs (it moves the schema problem to the
+reader and cannot represent a rowid-less row); copying the source DDL verbatim
+(its types would coerce recovered values, and its constraints could reject them).
+

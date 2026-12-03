@@ -4,7 +4,7 @@
 ///|
 fn usage() -> Unit {
   println(
-    "usage: moon run cmd/mooncarve -- report <file.db> [-o out] [--no-timestamp] [--html]",
+    "usage: moon run cmd/mooncarve -- report <file.db> [-o out] [--no-timestamp] [--html|--csv] [--rebuild out.db]",
   )
 }
 
@@ -25,6 +25,8 @@ async fn main {
   let mut output : String? = None
   let mut no_timestamp = false
   let mut html = false
+  let mut csv = false
+  let mut rebuild_path : String? = None
   let mut index = 3
   while index < args.length() {
     match args[index] {
@@ -35,6 +37,18 @@ async fn main {
       "--html" => {
         html = true
         index += 1
+      }
+      "--csv" => {
+        csv = true
+        index += 1
+      }
+      "--rebuild" => {
+        if index + 1 >= args.length() {
+          usage()
+          @env.exit(1)
+        }
+        rebuild_path = Some(args[index + 1])
+        index += 2
       }
       "-o" => {
         if index + 1 >= args.length() {
@@ -99,7 +113,40 @@ async fn main {
   }
   match outcome {
     Ok(report) => {
-      let text = if html {
+      match rebuild_path {
+        Some(target) => {
+          let names : Map[String, Array[String]] = Map([])
+          for table in report.tables {
+            names.set(table.name, table.columns)
+          }
+          let outcome = @export.rebuild(report.recovered, names)
+          for note in outcome.notes {
+            println("mooncarve: \{note}")
+          }
+          match outcome.image {
+            Some(image) =>
+              @fs.write_binary(target, image) catch {
+                error =>
+                  fail(
+                    2,
+                    "mooncarve: cannot write \{target}: \{@debug.to_string(error)}",
+                  )
+              }
+            None => {
+              fail(2, "mooncarve: nothing to rebuild")
+              return
+            }
+          }
+          println(
+            "rebuilt \{outcome.stats.rows} rows in \{outcome.stats.tables} table(s) into \{target}: \{outcome.stats.pages} pages, \{outcome.stats.overflow_pages} overflow, \{outcome.stats.assigned_rowids} rowid(s) assigned, \{outcome.stats.collapsed_rows} duplicate rowid(s) collapsed",
+          )
+          @env.exit(0)
+        }
+        None => ()
+      }
+      let text = if csv {
+        @export.to_csv(report.recovered, report.fragments)
+      } else if html {
         @report.render_html(report, no_timestamp)
       } else {
         @report.render(report, no_timestamp)

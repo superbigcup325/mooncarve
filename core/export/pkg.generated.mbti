@@ -1,0 +1,33 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "superbigcup325/mooncarve/core/export"
+
+import {
+  "superbigcup325/mooncarve/core/carve",
+}
+
+// Values
+pub fn rebuild(Array[@carve.CarvedRecord], Map[String, Array[String]]) -> RebuildResult
+
+pub fn to_csv(Array[@carve.CarvedRecord], Array[@carve.CarvedRecord]) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct RebuildResult {
+  image : Bytes?
+  stats : RebuildStats
+  notes : Array[String]
+}
+
+pub(all) struct RebuildStats {
+  mut tables : Int32
+  mut rows : Int32
+  mut collapsed_rows : Int32
+  mut assigned_rowids : Int32
+  mut overflow_pages : Int32
+  mut pages : Int32
+}
+
+// Type aliases
+
+// Traits

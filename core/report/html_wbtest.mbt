@@ -43,6 +43,7 @@ test "html escapes user text and stays script-free" {
       journal_records: 0,
       base_images_replaced: 0,
     },
+    tables: [],
   }
   let page = render_html(report, true)
   inspect(page.contains("<script>"), content="false")

@@ -37,6 +37,7 @@ core/carve/              complement-first carving, confidence, state        (S2)
 core/wal/                WAL frames and commit boundaries                   (S3)
 core/journal/            rollback journal replay for DELETE mode            (S3)
 core/report/             evidence model, deterministic output, hashes       (S3)
+core/export/             CSV and database rebuild of recovered rows         (S4)
 cmd/verify/              fixture and corpus harness                         (S1–S3)
 cmd/mooncarve/           native CLI                                         (S3–S4)
 web/                     browser entry, binds the same core                 (S4)
@@ -44,7 +45,7 @@ tests/fixtures/          generator and expectations                         (S1)
 docs/                    roadmap, architecture, decisions
 ```
 
-Dependencies point one way: `page ← record ← btree ← carve`, with `freelist`,
+Dependencies point one way: `page ← record ← btree ← carve ← export`, with `freelist`,
 `wal` and `journal` on `page`, `report` reading all of them, and the root `core`
 package holding the port and the orchestration. `cmd/` and `web/` depend on
 `core`; `core` never imports them, and that direction is what makes rule 1

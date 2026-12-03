@@ -202,6 +202,28 @@ fn diagnostic_of_freelist(
 }
 
 ///|
+/// Column names as the DDL declares them. Unquoted identifiers and quoted ones
+/// both land here without their quotes, which is what a rebuild needs.
+fn ddl_columns(sql : String) -> Array[String] {
+  @carve.column_names(sql)
+}
+
+///|
+fn table_infos(schema : Array[@carve.TableRef]) -> Array[@report.TableInfo] {
+  let infos : Array[@report.TableInfo] = []
+  for table in schema {
+    infos.push({
+      name: table.name,
+      root: table.root,
+      columns: ddl_columns(table.sql),
+      without_rowid: table.without_rowid,
+    })
+  }
+  infos.sort_by_key(info => info.name)
+  infos
+}
+
+///|
 /// Apply page overlays to a base image: the result is the bytes a reader sees
 /// once those versions are taken into account.
 fn apply_overlay(
@@ -432,6 +454,7 @@ pub fn analyze_sources(
     recovered: carved.records,
     fragments: carved.fragments,
     carve: carved.stats,
+    tables: table_infos(carved.schema),
     overlay: {
       wal_frames,
       wal_commits,

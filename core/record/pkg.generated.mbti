@@ -19,6 +19,10 @@ pub fn decode_sqlite_varint(BytesView, Int32) -> (Int64, Int32) raise RecordErro
 
 pub fn decode_varint(Bytes, Int32) -> (Int64, Int32) raise RecordError
 
+pub fn encode_record(Array[Value]) -> Bytes
+
+pub fn encode_varint(UInt64) -> Array[Byte]
+
 pub fn record_length(BytesView) -> Int32?
 
 pub fn serial_type_of(Int64) -> SerialType raise RecordError

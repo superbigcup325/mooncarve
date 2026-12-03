@@ -202,6 +202,10 @@ fn remember_seen(
 ///|
 pub(all) struct CarveResult {
   records : Array[CarvedRecord]
+  /// Tables as declared in `sqlite_schema`, sorted by name. Carrying the DDL out
+  /// of the carve is what lets a rebuild name its columns instead of inventing
+  /// `c0..cN`.
+  schema : Array[TableRef]
   /// Records whose overflow tail could not be read: the inline prefix decoded, the
   /// rest is missing. Kept apart from `records` so nothing full is mixed with them.
   fragments : Array[CarvedRecord]
@@ -918,6 +922,7 @@ pub fn carve(
 ) -> CarveResult {
   let result : CarveResult = {
     records: [],
+    schema: [],
     fragments: [],
     diagnostics: [],
     stats: {
@@ -937,6 +942,7 @@ pub fn carve(
   }
   let work : Array[TableWork] = []
   for table in tables_of(database) {
+    result.schema.push(table)
     result.stats.tables += 1
     if table.without_rowid {
       // Its cells are index records: the row is the key, and there is no rowid
@@ -1007,4 +1013,157 @@ pub fn carve(
     (first.page.to_int64() << 32) | first.offset.to_int64()
   })
   result
+}
+
+///|
+/// Column names from a `CREATE TABLE` statement, in declaration order. Only the
+/// first identifier of each top-level item is taken; table constraints are
+/// skipped. Empty when the DDL cannot be read, so a caller can fall back instead
+/// of guessing.
+pub fn column_names(sql : String) -> Array[String] {
+  let chars : Array[Char] = []
+  for c in sql {
+    chars.push(c)
+  }
+  let names : Array[String] = []
+  let mut open = -1
+  for i in 0..<chars.length() {
+    if chars[i] == '(' {
+      open = i
+      break
+    }
+  }
+  if open < 0 {
+    return names
+  }
+  let mut depth = 0
+  let mut in_single = false
+  let mut in_double = false
+  let mut at_item_start = true
+  let mut skip_item = false
+  let mut current = StringBuilder()
+  let mut index = open + 1
+  while index < chars.length() {
+    let c = chars[index]
+    if in_single {
+      if c == '\'' {
+        in_single = false
+      }
+      index += 1
+      continue
+    }
+    if in_double {
+      if c == '"' {
+        // A doubled quote inside a quoted identifier is one character.
+        if index + 1 < chars.length() && chars[index + 1] == '"' {
+          current.write_char('"')
+          index += 2
+          continue
+        }
+        in_double = false
+      } else {
+        current.write_char(c)
+      }
+      index += 1
+      continue
+    }
+    if c == ')' {
+      if depth == 0 {
+        if !skip_item && current.to_string().length() > 0 {
+          names.push(current.to_string())
+        }
+        return names
+      }
+      depth -= 1
+      index += 1
+      continue
+    }
+    if c == '(' {
+      depth += 1
+      index += 1
+      continue
+    }
+    if c == ',' && depth == 0 {
+      if !skip_item && current.to_string().length() > 0 {
+        names.push(current.to_string())
+      }
+      current = StringBuilder()
+      skip_item = false
+      at_item_start = true
+      index += 1
+      continue
+    }
+    if at_item_start {
+      if is_space(c) {
+        index += 1
+        continue
+      }
+      at_item_start = false
+      if c == '"' {
+        in_double = true
+        index += 1
+        continue
+      }
+      if c == '[' || c == '`' {
+        let closing = if c == '[' { ']' } else { '`' }
+        index += 1
+        while index < chars.length() && chars[index] != closing {
+          current.write_char(chars[index])
+          index += 1
+        }
+        index += 1
+        // Anything after the identifier in this item is a type or a constraint.
+        while index < chars.length() &&
+              chars[index] != ',' &&
+              chars[index] != ')' {
+          index += 1
+        }
+        continue
+      }
+      if c == '\'' {
+        in_single = true
+        skip_item = true
+        index += 1
+        continue
+      }
+      // A bare word: keep reading until it ends.
+      while index < chars.length() {
+        let word_char = chars[index]
+        if is_space(word_char) ||
+          word_char == ',' ||
+          word_char == '(' ||
+          word_char == ')' {
+          break
+        }
+        current.write_char(word_char)
+        index += 1
+      }
+      if is_constraint(current.to_string()) {
+        skip_item = true
+      }
+      // Skip the rest of this item.
+      while index < chars.length() && chars[index] != ',' && chars[index] != ')' {
+        if chars[index] == '(' {
+          let mut nesting = 0
+          while index < chars.length() {
+            if chars[index] == '(' {
+              nesting += 1
+            } else if chars[index] == ')' {
+              nesting -= 1
+              if nesting == 0 {
+                index += 1
+                break
+              }
+            }
+            index += 1
+          }
+          continue
+        }
+        index += 1
+      }
+      continue
+    }
+    index += 1
+  }
+  names
 }
