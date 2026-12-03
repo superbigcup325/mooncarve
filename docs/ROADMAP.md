@@ -267,7 +267,7 @@ There is no project without carving and the zero-live-re-read rule.
 | `core/` root package: `Source` port, `analyze` | delivered |
 | `cmd/mooncarve report`: JSON or `--html`, stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
 | `cmd/verify`: `decode`, `freelist`, `wal`, `journal`, `carve`, `fuzz` | delivered |
-| `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 40 delete images with ground truth | delivered (output not committed) |
+| `tests/fixtures/gen.py`: 37 databases, 2 corrupt, 1 truncated, 49 delete images with ground truth | delivered (output not committed) |
 | freed-page carving (schema-attributed, live-rowid guarded) | delivered |
 | in-page carving of both freeblocks and the unallocated gap | delivered |
 | robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
@@ -276,14 +276,14 @@ There is no project without carving and the zero-live-re-read rule.
 | fragments (inline prefix of a cut record), index pages | fragments delivered; index pages not read |
 | browser entry (`web/`) | delivered |
 
-Measured at landing: 25 tests green on wasm, wasm-gc, js and native; 40 delete
+Measured at landing: 37 tests green on wasm, wasm-gc, js and native; 49 delete
 fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches
 `hashlib` on every fixture; core line coverage reported by `moon coverage`.
 
 Known gaps: hole records usually carry no rowid (the freeblock header overwrites
-the cell header) unless another pass recovers the same row, and when the record's
-own length varint is lost a coalesced block yields one row rather than all of its
-cells; `WITHOUT ROWID` tables are diagnosed, not read; freed pages whose rows
+the cell header) unless another pass recovers the same row; a coalesced block is
+read as a chain, but the cell that was freed first also loses the leading byte of
+its record header and stays unread (D18); `WITHOUT ROWID` tables are diagnosed, not read; freed pages whose rows
 fit two tables are dropped rather than attributed; `freelist` and `freed_pages`
 scenarios still lose rows SQLite relocated into live pages; `WITHOUT ROWID` tables
 and `ALTER TABLE` default backfill are not compared.
