@@ -360,7 +360,7 @@ def generate_one(path, page_size, encoding, scenario, rng):
 
 
 def generate(out, seed):
-    for name in ("ok", "corrupt", "expect", "deleted"):
+    for name in ("ok", "corrupt", "expect", "deleted", "partial"):
         (out / name).mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
     count = 0
@@ -416,11 +416,13 @@ def generate(out, seed):
         deleted_count += 1
 
     base = (out / "ok" / "512_utf-8_many_overflow.db").read_bytes()
-    (out / "corrupt" / "truncated.db").write_bytes(base[:len(base) // 2])
+    # A file cut short is a supported input now (D16): it is analysed up to the
+    # pages it actually has, and the report says how many are missing.
+    (out / "partial" / "truncated.db").write_bytes(base[:len(base) // 2])
     (out / "corrupt" / "bad_magic.db").write_bytes(b"!" + base[1:])
     (out / "corrupt" / "bad_page_size.db").write_bytes(base[:16] + b"\x03\xe8" + base[18:])
     print(
-        f"generated {count} ok, 3 corrupt, {count} expectations, "
+        f"generated {count} ok, 2 corrupt, 1 truncated, {count} expectations, "
         f"{deleted_count} deleted images with ground truth (seed {seed})"
     )
 

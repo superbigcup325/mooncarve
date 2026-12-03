@@ -82,9 +82,9 @@ jobs:
           with open(sys.argv[1], encoding="utf-8") as log:
               errors = [json.loads(line) for line in log if line.startswith("{")]
           assert {error["db"] for error in errors} == {
-              "bad_magic.db", "bad_page_size.db", "truncated.db",
+              "bad_magic.db", "bad_page_size.db",
           }
-          assert len(errors) == 3 and all(error["category"] == "Format" for error in errors)
+          assert len(errors) == 2 and all(error["category"] == "Format" for error in errors)
           PY
 
   carve-mvp:
@@ -107,6 +107,16 @@ jobs:
           moon run cmd/verify -- journal tests/fixtures/data/deleted
       - name: Carve metrics (fails on live_reread, prints denominators)
         run: moon run cmd/verify -- carve tests/fixtures/data/deleted
+      - name: A truncated file is read as far as it goes
+        run: |
+          moon run cmd/mooncarve -- report tests/fixtures/data/partial/truncated.db --no-timestamp -o "$RUNNER_TEMP/cut.json"
+          python3 - "$RUNNER_TEMP/cut.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          messages = [d["message"] for d in report["diagnostics"]]
+          assert any("pages" in message and "missing" in message for message in messages), messages
+          assert report["pages"]["count"] > 0, "nothing was read from the truncated file"
+          PY
       - name: Mutants must not panic
         run: moon run cmd/verify -- fuzz tests/fixtures/data/ok 8
       - name: HTML report stays offline
