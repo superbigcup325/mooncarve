@@ -166,3 +166,34 @@ Rejected: replaying the journal to a pre-transaction state and reporting that as
 the database (it invents a state the file does not have); trusting uncommitted
 WAL frames (a torn WAL's tail is exactly what a crash leaves); using the `-shm`
 file (it is a cache, not evidence).
+
+## D13 Identity by position, and the hole SQLite does not mark
+
+A page hole is two different things. The first is a freeblock: the page's chain
+says where it is and how long. The second is the unallocated gap between the cell
+pointer array and the content area: when cells at the top of the page are freed,
+SQLite lowers `cell_content_offset` and writes no freeblock at all. Reading only
+the chain leaves that second kind of hole invisible; reading the gap as well took
+in-page recall from 84.6% to 88.1% with no change in precision.
+
+A hole record has no rowid, so its identity cannot be its payload. Rows that
+differ only in an `INTEGER PRIMARY KEY` are byte-identical — SQLite stores the key
+as NULL in the payload — and keying on payload alone silently merged 270 distinct
+deleted rows into one. Identity is therefore (table, page, offset, payload) for a
+rowid-less record and (table, rowid, payload) when a sidecar preserved the rowid.
+A rowid-less sighting folds into an identified record with the same bytes (that is
+the same row seen twice), and the identified pass runs first so it can do the
+folding.
+
+The slot scan is now length-first: it reads record headers to find which start
+offsets chain to the slot boundary exactly, and decodes values only for the one
+tiling it accepts. A slot costs one header parse per offset instead of a full
+decode per offset, which is what keeps a 64 KiB page with a large coalesced
+freeblock from turning into a quadratic scan.
+
+Known limit, recorded rather than papered over: the freeblock header overwrites
+the first four bytes of the freed cell, which are its payload-size and rowid
+varints and sometimes the first byte of the record header. When the record
+header's own length varint is lost, the record cannot be decoded directly; the
+scan finds the tiling that fits, which recovers one record per slot but not the
+rowid and not the other cells of a coalesced block.

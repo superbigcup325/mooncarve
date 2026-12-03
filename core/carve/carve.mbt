@@ -109,6 +109,95 @@ pub(all) struct HistoryImage {
 }
 
 ///|
+/// Dedupe state. A row can be reached by more than one pass — a history image and
+/// a page hole hold the same bytes — so records are keyed by identity.
+priv struct Seen {
+  // Identity known: table + rowid + payload, or table + position + payload.
+  by_key : Map[String, Int32]
+  // Records that carry a rowid, indexed by payload: only these may absorb a
+  // rowid-less sighting of the same bytes.
+  by_identified_payload : Map[String, Int32]
+}
+
+///|
+fn payload_key(table : String, columns : Array[@record.Value]) -> String {
+  table + "\u{1}" + column_key(columns)
+}
+
+///|
+fn record_key(
+  table : String,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+  provenance : Provenance,
+) -> String {
+  match rowid {
+    Some(rowid) =>
+      table + "\u{1}" + rowid.to_string() + "\u{1}" + column_key(columns)
+    // Without a rowid the only identity a record has is where it sat. Rows that
+    // differ solely in an INTEGER PRIMARY KEY are byte-identical — SQLite stores
+    // the key as NULL in the payload — so payload equality is not identity.
+    None =>
+      table +
+      "\u{1}" +
+      provenance.page.to_string() +
+      ":" +
+      provenance.offset.to_string() +
+      "\u{1}" +
+      column_key(columns)
+  }
+}
+
+///|
+/// Fold a repeated sighting into the record that already exists. Returns true
+/// when the caller should not add a new record.
+fn merge_seen(
+  seen : Seen,
+  result : CarveResult,
+  table : String,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+  provenance : Provenance,
+) -> Bool {
+  let key = record_key(table, rowid, columns, provenance)
+  if seen.by_key.get(key) is Some(index) {
+    result.records[index].provenance.push(provenance)
+    return true
+  }
+  if rowid is None {
+    match seen.by_identified_payload.get(payload_key(table, columns)) {
+      Some(index) => {
+        result.records[index].provenance.push(provenance)
+        return true
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+fn remember_seen(
+  seen : Seen,
+  result : CarveResult,
+  table : String,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+  provenance : Provenance,
+) -> Unit {
+  // Called after the push, so the record just added sits at length - 1.
+  let index = result.records.length() - 1
+  seen.by_key.set(record_key(table, rowid, columns, provenance), index)
+  if rowid is Some(_) {
+    let payload = payload_key(table, columns)
+    match seen.by_identified_payload.get(payload) {
+      Some(_) => ()
+      None => seen.by_identified_payload.set(payload, index)
+    }
+  }
+}
+
+///|
 pub(all) struct CarveResult {
   records : Array[CarvedRecord]
   diagnostics : Array[CarveIssue]
@@ -324,10 +413,47 @@ priv struct Tiling {
 }
 
 ///|
-/// Walk a slot record by record from `start`. Each record's own header says how
-/// long it is, so the walk is deterministic; it only counts as a tiling when the
-/// last record ends exactly on the slot boundary.
-fn walk_slot(
+/// Start offsets from which a chain of records reaches the slot boundary exactly.
+/// Only record headers are read here — no values are decoded — so a slot of any
+/// size is scanned in one pass per offset instead of a full decode per offset.
+fn tiling_starts(
+  bytes : BytesView,
+  slot_start : Int32,
+  slot_end : Int32,
+) -> Array[Int32] {
+  let n = slot_end - slot_start
+  let length : Array[Int32] = Array::make(n, 0)
+  for i in 0..<n {
+    let remaining = bytes[slot_start + i:slot_end]
+    match @record.record_length(remaining) {
+      Some(value) => if value > 0 && i + value <= n { length[i] = value }
+      None => ()
+    }
+  }
+  // reach[i]: a chain starting at i lands exactly on n.
+  let reach : Array[Bool] = Array::make(n + 1, false)
+  reach[n] = true
+  let mut i = n - 1
+  while i >= 0 {
+    let step = length[i]
+    if step > 0 && reach[i + step] {
+      reach[i] = true
+    }
+    i -= 1
+  }
+  let starts : Array[Int32] = []
+  for offset in 0..<n {
+    if reach[offset] {
+      starts.push(slot_start + offset)
+    }
+  }
+  starts
+}
+
+///|
+/// Decode the chain beginning at `start`. Fails when a record does not decode or
+/// does not carry the table's column count.
+fn build_tiling(
   bytes : BytesView,
   start : Int32,
   slot_end : Int32,
@@ -362,10 +488,7 @@ fn walk_slot(
 }
 
 ///|
-/// Every way this slot can be tiled. The freeblock header overwrote the first
-/// four bytes — the freed cell's payload size and rowid varints — so the walk may
-/// start anywhere after them; more than one tiling means the slot is ambiguous
-/// and nothing in it is reported.
+/// Every way this slot can be tiled, in ascending start order.
 fn tile_slot(
   bytes : BytesView,
   slot_start : Int32,
@@ -374,92 +497,80 @@ fn tile_slot(
   column_count : Int32,
 ) -> Array[Tiling] {
   let tilings : Array[Tiling] = []
-  let mut start = slot_start
-  while start < slot_end {
-    match walk_slot(bytes, start, slot_end, encoding, column_count) {
-      Some(tiling) => tilings.push(tiling)
+  for start in tiling_starts(bytes, slot_start, slot_end) {
+    match build_tiling(bytes, start, slot_end, encoding, column_count) {
+      Some(tiling) => {
+        tilings.push(tiling)
+        if tilings.length() > 1 {
+          break
+        }
+      }
       None => ()
     }
-    start += 1
   }
   tilings
 }
 
 ///|
-/// Dedupe state. A row can be reached by more than one pass — a history image and
-/// a page hole hold the same bytes — so records are keyed by payload and the
-/// pass that knows the rowid fills it in rather than reporting the row twice.
-priv struct Seen {
-  by_key : Map[String, Int32]
-  by_payload : Map[String, Int32]
-}
-
-///|
-fn payload_key(table : String, columns : Array[@record.Value]) -> String {
-  table + "\u{1}" + column_key(columns)
-}
-
-///|
-fn record_key(
+/// One slot: a freed freeblock, or a run of freed cells that ended up in the
+/// page's unallocated gap. A record only counts when it tiles the slot exactly;
+/// the freeblock header may have eaten the first cell's own header, so the walk
+/// may start at any offset inside the slot.
+fn carve_slot(
+  page_id : Int32,
+  bytes : BytesView,
+  extents : Array[@btree.CellRef],
+  slot_start : Int32,
+  slot_end : Int32,
+  encoding : @page.TextEncoding,
+  column_count : Int32,
   table : String,
-  rowid : Int64?,
-  columns : Array[@record.Value],
-) -> String {
-  match rowid {
-    Some(rowid) =>
-      table + "\u{1}" + rowid.to_string() + "\u{1}" + column_key(columns)
-    None => payload_key(table, columns)
-  }
-}
-
-///|
-/// Fold a repeated sighting into the record that already exists. Returns true
-/// when the caller should not add a new record.
-fn merge_seen(
-  seen : Seen,
   result : CarveResult,
-  table : String,
-  rowid : Int64?,
-  columns : Array[@record.Value],
-  provenance : Provenance,
-) -> Bool {
-  let key = record_key(table, rowid, columns)
-  let index = match seen.by_key.get(key) {
-    Some(index) => Some(index)
-    None => seen.by_payload.get(payload_key(table, columns))
-  }
-  match index {
-    Some(index) => {
-      let existing = result.records[index]
-      existing.provenance.push(provenance)
-      if existing.rowid is None && rowid is Some(found) {
-        existing.rowid = Some(found)
-      }
-      seen.by_key.set(
-        record_key(table, existing.rowid, existing.columns),
-        index,
-      )
-      true
-    }
-    None => false
-  }
-}
-
-///|
-fn remember_seen(
   seen : Seen,
-  result : CarveResult,
-  table : String,
-  rowid : Int64?,
-  columns : Array[@record.Value],
 ) -> Unit {
-  // Called after the push, so the record just added sits at length - 1.
-  let index = result.records.length() - 1
-  seen.by_key.set(record_key(table, rowid, columns), index)
-  let payload = payload_key(table, columns)
-  match seen.by_payload.get(payload) {
-    Some(_) => ()
-    None => seen.by_payload.set(payload, index)
+  if slot_end - slot_start <= 0 {
+    result.stats.blocks_rejected += 1
+    return
+  }
+  if overlaps(extents, slot_start, slot_end - slot_start) {
+    result.diagnostics.push(
+      OutsideLiveExtents(page_id, slot_start, slot_end - slot_start),
+    )
+    result.stats.blocks_rejected += 1
+    return
+  }
+  let tilings = tile_slot(bytes, slot_start, slot_end, encoding, column_count)
+  if tilings.is_empty() {
+    result.stats.blocks_rejected += 1
+    return
+  }
+  if tilings.length() > 1 {
+    result.diagnostics.push(
+      AmbiguousSlot(page_id, slot_start, tilings.length()),
+    )
+    result.stats.blocks_rejected += 1
+    return
+  }
+  result.stats.blocks_accepted += 1
+  let tiling = tilings[0]
+  for offset_record in tiling.records {
+    let (offset, record) = offset_record
+    let len = slot_end - offset
+    let provenance : Provenance = { page: page_id, offset, len, }
+    if merge_seen(seen, result, table, None, record.values, provenance) {
+      continue
+    }
+    result.records.push({
+      table,
+      rowid: None,
+      tier: Full,
+      confidence: High,
+      state: Deleted,
+      basis: "exact_tiling,column_count,schema_match,inside_freeblock",
+      provenance: [provenance],
+      columns: record.values,
+    })
+    remember_seen(seen, result, table, None, record.values, provenance)
   }
 }
 
@@ -520,50 +631,35 @@ fn carve_page_holes(
         result.stats.blocks_rejected += 1
         continue
       }
-      let slot_start = block.start + 4
-      let slot_end = block.start + block.len
-      if overlaps(scan.extents, slot_start, slot_end - slot_start) {
-        result.diagnostics.push(
-          OutsideLiveExtents(id, slot_start, slot_end - slot_start),
-        )
-        result.stats.blocks_rejected += 1
-        continue
-      }
-      let tilings = tile_slot(
-        bytes, slot_start, slot_end, encoding, column_count,
+      carve_slot(
+        id,
+        bytes,
+        scan.extents,
+        block.start + 4,
+        block.start + block.len,
+        encoding,
+        column_count,
+        work.name,
+        result,
+        seen,
       )
-      if tilings.is_empty() {
-        result.stats.blocks_rejected += 1
-        continue
-      }
-      if tilings.length() > 1 {
-        result.diagnostics.push(
-          AmbiguousSlot(id, block.start, tilings.length()),
-        )
-        result.stats.blocks_rejected += 1
-        continue
-      }
-      result.stats.blocks_accepted += 1
-      let tiling = tilings[0]
-      for offset_record in tiling.records {
-        let (offset, record) = offset_record
-        let len = slot_end - offset
-        let provenance : Provenance = { page: id, offset, len, }
-        if merge_seen(seen, result, work.name, None, record.values, provenance) {
-          continue
-        }
-        result.records.push({
-          table: work.name,
-          rowid: None,
-          tier: Full,
-          confidence: High,
-          state: Deleted,
-          basis: "exact_tiling,column_count,schema_match,inside_freeblock",
-          provenance: [provenance],
-          columns: record.values,
-        })
-        remember_seen(seen, result, work.name, None, record.values)
-      }
+    }
+    // The gap needs no header skip: the cells there were never given a freeblock.
+    let pointers_end = layout.pointers.start + layout.pointers.len
+    if layout.content_start > pointers_end {
+      result.stats.blocks_seen += 1
+      carve_slot(
+        id,
+        bytes,
+        scan.extents,
+        pointers_end,
+        layout.content_start,
+        encoding,
+        column_count,
+        work.name,
+        result,
+        seen,
+      )
     }
   }
 }
@@ -780,7 +876,14 @@ fn carve_history(
         provenance: [provenance],
         columns: cell.record.values,
       })
-      remember_seen(seen, result, table.name, Some(rowid), cell.record.values)
+      remember_seen(
+        seen,
+        result,
+        table.name,
+        Some(rowid),
+        cell.record.values,
+        provenance,
+      )
       result.stats.history_records += 1
     }
   }
@@ -831,7 +934,12 @@ pub fn carve(
     }
     work.push({ name: table.name, walk, column_count, signature, })
   }
-  let seen : Seen = { by_key: Map([]), by_payload: Map([]), }
+  let seen : Seen = { by_key: Map([]), by_identified_payload: Map([]), }
+  // Passes that know a rowid run first: a rowid-less sighting of the same bytes
+  // then folds into them instead of being reported a second time.
+  let freelist = @freelist.walk_freelist(database)
+  carve_freed_pages(database, work, freelist.pages, result, seen)
+  carve_history(database, work, history, result, seen)
   for table in work {
     if table.walk.rows.is_empty() {
       result.diagnostics.push(UnknownSchema(table.name))
@@ -845,9 +953,6 @@ pub fn carve(
       seen,
     )
   }
-  let freelist = @freelist.walk_freelist(database)
-  carve_freed_pages(database, work, freelist.pages, result, seen)
-  carve_history(database, work, history, result, seen)
   result.records.sort_by_key(record => {
     let first = record.provenance[0]
     (first.page.to_int64() << 32) | first.offset.to_int64()
