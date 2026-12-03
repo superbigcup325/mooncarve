@@ -2,6 +2,7 @@
 import {
   "superbigcup325/mooncarve/core",
   "superbigcup325/mooncarve/core/carve",
+  "superbigcup325/mooncarve/core/report",
   "superbigcup325/mooncarve/core/freelist",
   "superbigcup325/mooncarve/core/wal",
   "superbigcup325/mooncarve/core/journal",

@@ -1,4 +1,24 @@
 ///|
+/// Small decimal parser: the CLI takes one optional count and nothing else.
+fn parse_count(text : String) -> Int32 {
+  let mut value = 0
+  for c in text {
+    if c < '0' || c > '9' {
+      return 8
+    }
+    value = value * 10 + (c.to_int() - '0'.to_int())
+    if value > 64 {
+      return 64
+    }
+  }
+  if value == 0 {
+    8
+  } else {
+    value
+  }
+}
+
+///|
 async fn main {
   let args = @env.args()
   match args[:] {
@@ -37,6 +57,29 @@ async fn main {
     }
     [_, "journal", directory] => {
       let status = journal_directory(directory) catch {
+        error => {
+          log_error("", "Input", @debug.to_string(error), None, None)
+          1
+        }
+      }
+      if status != 0 {
+        @env.exit(status)
+      }
+    }
+    [_, "fuzz", directory, kinds] => {
+      let parsed = parse_count(kinds)
+      let status = fuzz_directory(directory, parsed) catch {
+        error => {
+          log_error("", "Input", @debug.to_string(error), None, None)
+          1
+        }
+      }
+      if status != 0 {
+        @env.exit(status)
+      }
+    }
+    [_, "fuzz", directory] => {
+      let status = fuzz_directory(directory, 8) catch {
         error => {
           log_error("", "Input", @debug.to_string(error), None, None)
           1

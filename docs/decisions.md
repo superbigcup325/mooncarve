@@ -197,3 +197,20 @@ varints and sometimes the first byte of the record header. When the record
 header's own length varint is lost, the record cannot be decoded directly; the
 scan finds the tiling that fits, which recovers one record per slot but not the
 rowid and not the other cells of a coalesced block.
+
+## D14 A surface the tool cannot read is a diagnostic, not silence
+
+Two shapes of input have no honest recovery story in this build: a `WITHOUT ROWID`
+table, whose cells are index records keyed by the row itself, and a torn record
+header, whose length varint the freeblock header ate. Both now produce an explicit
+`Unsupported` diagnostic. Silence would be worse than a wrong answer: an empty
+recovery section reads as "nothing was deleted here", and that is a claim we
+cannot support.
+
+The same reasoning drives `cmd/verify fuzz`: eight deterministic mutations per
+image (truncation, zeroed header, impossible cell area, absurd page count, bytes
+flipped, a page of zeros) are analyzed twice. A mutant may fail cleanly, but it
+must not panic, must not read out of bounds, and must render the same bytes twice.
+The seeded generator means a failing mutant is reproducible from its index alone.
+48 mutants over six images: 18 analyzed, 30 rejected cleanly, 0 failures.
+

@@ -253,9 +253,11 @@ There is no project without carving and the zero-live-re-read rule.
 | `core/report`: deterministic JSON, SHA-256, RFC 3339 from millis | delivered |
 | `core/` root package: `Source` port, `analyze` | delivered |
 | `cmd/mooncarve report`: JSON or `--html`, stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
-| `cmd/verify`: `decode`, `freelist`, `wal`, `journal`, `carve` | delivered |
+| `cmd/verify`: `decode`, `freelist`, `wal`, `journal`, `carve`, `fuzz` | delivered |
 | `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 40 delete images with ground truth | delivered (output not committed) |
 | freed-page carving (schema-attributed, live-rowid guarded) | delivered |
+| in-page carving of both freeblocks and the unallocated gap | delivered |
+| robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
 | fragments, `--fragments`, index pages | not started |
 | browser entry | not started (S4) |
 
@@ -264,7 +266,9 @@ fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches
 `hashlib` on every fixture; core line coverage reported by `moon coverage`.
 
 Known gaps: hole records usually carry no rowid (the freeblock header overwrites
-the cell header) unless another pass recovers the same row; freed pages whose rows
+the cell header) unless another pass recovers the same row, and when the record's
+own length varint is lost a coalesced block yields one row rather than all of its
+cells; `WITHOUT ROWID` tables are diagnosed, not read; freed pages whose rows
 fit two tables are dropped rather than attributed; `freelist` and `freed_pages`
 scenarios still lose rows SQLite relocated into live pages; `WITHOUT ROWID` tables
 and `ALTER TABLE` default backfill are not compared; `--fragments` prints a notice

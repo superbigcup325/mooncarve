@@ -22,6 +22,7 @@ pub(all) enum CarveIssue {
   IncompleteLiveMap(Int32)
   BadFreeBlocks(Int32, @page.PageError)
   UnknownSchema(String)
+  WithoutRowid(String)
   ColumnMismatch(Int32, Int32, Int32)
   OutsideLiveExtents(Int32, Int32, Int32)
   AmbiguousSlot(Int32, Int32, Int32)
@@ -101,6 +102,7 @@ pub(all) struct TableRef {
   name : String
   root : Int64
   sql : String
+  without_rowid : Bool
 }
 
 // Type aliases

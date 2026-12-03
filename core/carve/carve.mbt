@@ -69,6 +69,8 @@ pub(all) enum CarveIssue {
   BadFreeBlocks(Int32, @page.PageError)
   /// The table has no live row, so its column count is unknown.
   UnknownSchema(String)
+  /// `WITHOUT ROWID` tables have no rowid and their cells are index records.
+  WithoutRowid(String)
   /// Page, expected column count, decoded column count.
   ColumnMismatch(Int32, Int32, Int32)
   /// A candidate overlapped a live extent: the complement assumption broke.
@@ -211,6 +213,7 @@ pub(all) struct TableRef {
   name : String
   root : Int64
   sql : String
+  without_rowid : Bool
 }
 
 ///|
@@ -333,12 +336,24 @@ pub fn tables_of(database : @page.Database) -> Array[TableRef] {
   for row in schema.rows {
     match row.record.values {
       [Text("table"), Text(name), Text(owner), Integer(root), Text(sql)] if name ==
-        owner => tables.push({ name, root, sql, })
+        owner =>
+        tables.push({
+          name,
+          root,
+          sql,
+          without_rowid: contains_without_rowid(sql),
+        })
       _ => ()
     }
   }
   tables.sort_by_key(table => table.name)
   tables
+}
+
+///|
+fn contains_without_rowid(sql : String) -> Bool {
+  let upper = sql.to_upper()
+  upper.contains("WITHOUT ROWID")
 }
 
 ///|
@@ -919,6 +934,12 @@ pub fn carve(
   let work : Array[TableWork] = []
   for table in tables_of(database) {
     result.stats.tables += 1
+    if table.without_rowid {
+      // Its cells are index records: the row is the key, and there is no rowid
+      // to check the live-row rule against, so nothing is claimed about it.
+      result.diagnostics.push(WithoutRowid(table.name))
+      continue
+    }
     let walk = @btree.walk_table(database, table.root)
     for page in walk.btree_pages {
       result.referenced.insert(page)

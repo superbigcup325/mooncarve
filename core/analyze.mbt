@@ -164,6 +164,13 @@ fn diagnostic_of(issue : @carve.CarveIssue) -> @report.Diagnostic {
         offset: Some(block),
         message: "\{count} start offsets tile the freed slot; dropped as ambiguous",
       }
+    WithoutRowid(table) =>
+      {
+        category: "Unsupported",
+        page: None,
+        offset: None,
+        message: "table \{table} is WITHOUT ROWID; its cells are index records and are not carved",
+      }
     AmbiguousTable(page, candidates) =>
       {
         category: "Unsupported",
