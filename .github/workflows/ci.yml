@@ -98,6 +98,11 @@ jobs:
         run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
       - name: Carve metrics (fails on live_reread, prints denominators)
         run: moon run cmd/verify -- carve tests/fixtures/data/deleted
+      - name: HTML report stays offline
+        run: |
+          moon run cmd/mooncarve -- report tests/fixtures/data/deleted/4096_utf-8_many.db --no-timestamp --html -o "$RUNNER_TEMP/report.html"
+          test -s "$RUNNER_TEMP/report.html"
+          ! grep -qiE "https?://|<script|src=" "$RUNNER_TEMP/report.html"
       - name: Report is deterministic
         run: |
           moon run cmd/mooncarve -- report tests/fixtures/data/deleted/512_utf-8_single.db --no-timestamp -o "$RUNNER_TEMP/a.json"

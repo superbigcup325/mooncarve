@@ -3,6 +3,7 @@ package "superbigcup325/mooncarve/core/carve"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/set",
   "superbigcup325/mooncarve/core/page",
   "superbigcup325/mooncarve/core/record",
 }
@@ -24,12 +25,16 @@ pub(all) enum CarveIssue {
   ColumnMismatch(Int32, Int32, Int32)
   OutsideLiveExtents(Int32, Int32, Int32)
   AmbiguousSlot(Int32, Int32, Int32)
+  AmbiguousTable(Int32, Int32)
+  FreedPageSkipped(Int32)
+  LiveRowidRejected(Int32, String, Int64)
 }
 
 pub(all) struct CarveResult {
   records : Array[CarvedRecord]
   diagnostics : Array[CarveIssue]
   stats : CarveStats
+  referenced : @set.Set[Int32]
 }
 
 pub(all) struct CarveStats {
@@ -38,6 +43,9 @@ pub(all) struct CarveStats {
   mut blocks_seen : Int32
   mut blocks_accepted : Int32
   mut blocks_rejected : Int32
+  mut freed_pages_scanned : Int32
+  mut freed_records : Int32
+  mut live_rowid_rejected : Int32
 }
 
 pub(all) struct CarvedRecord {
@@ -83,6 +91,7 @@ pub(all) enum RecoveryTier {
 pub(all) struct TableRef {
   name : String
   root : Int64
+  sql : String
 }
 
 // Type aliases

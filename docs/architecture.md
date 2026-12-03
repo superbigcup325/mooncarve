@@ -95,13 +95,19 @@ end on a zero next-pointer are rejected rather than truncated, so a record is
 never reported from a chain whose length cannot be established — S2 can relax
 that to a `Medium` confidence once `basis` exists.
 
-Carving (MVP): `core/carve` reads only freeblocks on pages still reachable from a
-table b-tree, and accepts a record only when it ends exactly on the slot's last
+Carving has two passes. Pass 1 reads freeblocks on pages a b-tree still
+references and accepts a record only when it ends exactly on the slot's last
 byte. The freeblock header's four bytes overwrite the freed cell's payload-size
 and rowid varints, so the payload begins inside the slot; the start offset is
 found by requiring the whole decode to consume the slot, and more than one tiling
-start drops the slot as ambiguous. That is also why a recovered record usually
-carries `"rowid": null` — the report says so instead of guessing.
+start drops the slot as ambiguous. That is also why a hole record usually carries
+`"rowid": null` — the report says so instead of guessing.
+
+Pass 2 reads pages the freelist owns and nothing references. A freed leaf page
+keeps its header, cell array and cells, so its rows still carry rowids; the table
+is inferred from the schema — a unique serial-type signature of a live row, or a
+unique column count from the `CREATE TABLE` text when the table has no live row —
+and any row whose rowid is still live is dropped before it reaches the report.
 
 ## 4 The one port
 

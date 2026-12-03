@@ -105,29 +105,36 @@ Rejected: one flat error enum in `core` — every layer would carry codes for
 failures it cannot produce; exit 1 for everything — a script cannot then tell
 "nothing recovered" from "not a SQLite file".
 
-## D11 Carving reads in-page freeblocks; freed pages are counted, not carved
+## D11 Two passes, two kinds of evidence
 
-A record is only carved from a freeblock on a page that a table b-tree still
-references. There the live cell extents are known cell by cell, so the
-complement is exact and a candidate can be required to tile its freed slot to
-the byte. A page returned to the freelist has no b-tree header and no freeblock
-chain: there is no structural anchor left, and scanning it is the pattern match
-D2 rejects and the re-balancing false positive the roadmap names. Those pages
-are walked, counted and reported, not carved.
+Hole records come only from freeblocks on pages a b-tree still references: the
+live cell extents are known per cell, the complement is exact, and a record must
+tile its freed slot to the byte.
 
-Accepted cost, measured on the fixtures: deleting a third of the rows from a
-small-page table can empty whole leaf pages, so that third lands in the freelist
-and is out of scope until freed-page carving arrives with a live-rowid check.
-In-page fixtures: 84.6% recall, 100% precision, zero live rows re-reported.
-Freed-page fixtures: 7.6% recall over 2592 deleted rows. The metric table prints
-both rows separately rather than one average.
+Freed pages are pages the freelist owns and nothing references. A freed leaf page
+keeps its b-tree header, cell pointer array and cells, so its rows still carry
+rowids — this is the pass `sqlite3 .recover` also walks — but the page carries no
+table name. The table is inferred from the schema: a unique serial-type signature
+of a live row when the table still has one, otherwise a unique column count parsed
+from the `CREATE TABLE` text, because the schema in `sqlite_schema` is intact and
+its column count is a fact rather than a guess. Two candidates means the page is
+dropped with a diagnostic.
 
-A second limit is structural rather than deferred: the freeblock's four metadata
-bytes overwrite the cell's payload-size and rowid varints, so a recovered record
-usually has no rowid and its payload starts inside the slot. `rowid` is reported
-as `null`; a record whose tail does not land on the slot boundary is dropped, and
-a slot with more than one valid tiling is dropped as ambiguous.
+The false positive this pass invites is structural rather than statistical: after
+deletions a page can be freed while holding stale copies of rows that moved
+elsewhere and are still live. Every freed-page row is therefore checked against
+its inferred table's live rowids and dropped on a hit. On the current fixtures
+that guard rejects 357 rows — the re-balancing case the roadmap names — and no
+live row reaches a report.
 
-Rejected for this milestone: scanning freelist pages and marking everything
-`Guessed` (an unanchored claim, and the exact false-positive class in D2);
-recovering a rowid by trying every varint length (it would invent identifiers).
+Measured over all 40 fixtures at 100% precision: in-page 84.6% recall, freed-page
+images 9.1%, whole-table deletes 93.4%, `live_reread = 0` everywhere. The freed-page
+number is low because deleting a third of the rows from a small-page table usually
+empties pages whose surviving rows were relocated: the stale copies are live rows,
+and the guard is supposed to reject them.
+
+Rejected: scanning a freed page that is not a leaf table page for record-shaped
+byte runs (pattern matching, D2); attributing a freed page by column count alone
+when two tables share that count (silently mislabels rows); reporting an
+unattributed row under a synthetic table name (a consumer cannot tell it apart
+from a real table).

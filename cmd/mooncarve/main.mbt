@@ -4,7 +4,7 @@
 ///|
 fn usage() -> Unit {
   println(
-    "usage: moon run cmd/mooncarve -- report <file.db> [-o out.json] [--no-timestamp] [--fragments]",
+    "usage: moon run cmd/mooncarve -- report <file.db> [-o out] [--no-timestamp] [--html] [--fragments]",
   )
 }
 
@@ -25,6 +25,7 @@ async fn main {
   let mut output : String? = None
   let mut no_timestamp = false
   let mut fragments = false
+  let mut html = false
   let mut index = 3
   while index < args.length() {
     match args[index] {
@@ -34,6 +35,10 @@ async fn main {
       }
       "--fragments" => {
         fragments = true
+        index += 1
+      }
+      "--html" => {
+        html = true
         index += 1
       }
       "-o" => {
@@ -73,7 +78,11 @@ async fn main {
           "mooncarve: --fragments is not implemented yet; full records only",
         )
       }
-      let text = @report.render(report, no_timestamp)
+      let text = if html {
+        @report.render_html(report, no_timestamp)
+      } else {
+        @report.render(report, no_timestamp)
+      }
       match output {
         Some(file) =>
           @fs.write_text(file, text + "\n") catch {

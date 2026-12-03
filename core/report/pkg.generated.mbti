@@ -9,6 +9,8 @@ import {
 // Values
 pub fn render(Report, Bool) -> String
 
+pub fn render_html(Report, Bool) -> String
+
 pub fn rfc3339_from_millis(UInt64) -> String
 
 pub fn sha256_hex(Bytes) -> String

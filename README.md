@@ -9,11 +9,11 @@ the freeblocks inside a page, so a row deleted into a page hole stays invisible.
 MoonCarve reads both, and every recovered record carries where it came from.
 
 > Status: **MVP works** (sprint 2 of 4). `mooncarve report` reads a database,
-> carves the rows deleted into page freeblocks and writes a deterministic JSON
-> report with provenance; on the fixtures it keeps 100% precision and recovers
-> 84.6% of in-page deletions with zero live rows re-reported. Freed pages,
-> WAL/journal overlay, the HTML report and the browser entry are not in yet — see
-> [docs/ROADMAP.md](docs/ROADMAP.md).
+> carves rows deleted into page freeblocks *and* rows left on freed pages, and
+> writes a deterministic JSON or self-contained HTML report with provenance. On
+> the fixtures: 100% precision, 84.6% recall on in-page deletions, 93.4% when a
+> whole table was deleted, and zero live rows re-reported. WAL/journal overlay
+> and the browser entry are not in yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it does
 
@@ -22,12 +22,13 @@ MoonCarve reads both, and every recovered record carries where it came from.
 | Structural diagnosis | shipped | header, page kinds, page ownership map |
 | Live record reading | shipped | table b-tree walk, all serial types, overflow chains |
 | Freelist accounting | shipped | trunk/leaf walk with cycle and bounds guards, checked against the header |
+| Freed-page recovery | shipped | freed leaf pages still hold their cells; the table is inferred from the schema and rows whose rowid is live are dropped |
 | In-page carving | shipped | a record is accepted only when it tiles the freed slot exactly; nothing is guessed |
 | Provenance | shipped | every recovered record carries page, offset and length |
-| Reproducible report | shipped (JSON) | SHA-256 of the input, sorted output, `--no-timestamp` for byte comparison |
+| Reproducible report | shipped (JSON, HTML) | SHA-256 of the input, sorted output, `--no-timestamp` for byte comparison, one self-contained page with no external request |
 | Rebuild into `.db` | planned | full rows and fragments in separate tables |
 | WAL and rollback journal | planned | WAL frames by commit boundary; rollback journal replayed for `DELETE` mode |
-| HTML report, browser entry | planned | self-contained page, no upload |
+| Browser entry | planned | the same core behind a File API adapter, no upload |
 
 ## What it does not do
 

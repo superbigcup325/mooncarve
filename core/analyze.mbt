@@ -155,6 +155,27 @@ fn diagnostic_of(issue : @carve.CarveIssue) -> @report.Diagnostic {
         offset: Some(block),
         message: "\{count} start offsets tile the freed slot; dropped as ambiguous",
       }
+    AmbiguousTable(page, candidates) =>
+      {
+        category: "Unsupported",
+        page: Some(page),
+        offset: None,
+        message: "freed page rows fit no single table (\{candidates} candidates)",
+      }
+    FreedPageSkipped(page) =>
+      {
+        category: "Unsupported",
+        page: Some(page),
+        offset: None,
+        message: "freed page holds no readable rowid-bearing cells",
+      }
+    LiveRowidRejected(page, table, rowid) =>
+      {
+        category: "Format",
+        page: Some(page),
+        offset: None,
+        message: "rowid \{rowid} of table \{table} is still live; dropped",
+      }
   }
 }
 

@@ -97,10 +97,11 @@ moon run cmd/verify -- carve    tests/fixtures/data/deleted
 | Gate A | the two numbers exist and are quotable without reading code |
 
 **Landed 2026-12-03 (MVP).** `core/freelist` walks the chain and is checked
-against the header; `core/carve` carves in-page freeblocks with a tail-aligned
-exact-tiling test; `cmd/verify freelist` and `cmd/verify carve` print the tables
-below; `core/report` renders JSON with SHA-256; `cmd/mooncarve report` is the
-native entry.
+against the header; `core/carve` runs two passes — freeblocks on live pages, then
+freed leaf pages attributed through the schema with a live-rowid guard;
+`cmd/verify freelist` and `cmd/verify carve` print the tables below;
+`core/report` renders deterministic JSON and a self-contained HTML page with
+SHA-256; `cmd/mooncarve report` is the native entry.
 
 Measured on 40 delete fixtures (`gen.py`, seed 20261202), independently
 recomputed from the report JSON:
@@ -108,15 +109,16 @@ recomputed from the report JSON:
 | Scenario | Deleted | Recovered | Precision | Recall | live_reread |
 |---|---|---|---|---|---|
 | `in_page` (26 fixtures, `freelist_count = 0`) | 4104 | 3476 | 100% | 84.6% | 0 |
-| `freed_pages` (10 fixtures, deletes emptied pages) | 2592 | 197 | 100% | 7.6% | 0 |
-| `freelist` (4 fixtures, table emptied) | 4424 | 0 | n/a | 0% | 0 |
+| `freed_pages` (10 fixtures, deletes emptied pages) | 2592 | 237 | 100% | 9.1% | 0 |
+| `freelist` (4 fixtures, table emptied) | 4424 | 4134 | 100% | 93.4% | 0 |
 
 The scenario label comes from the file after the delete, not from the intent of
 the test: on 512-byte pages a third of the rows can empty whole leaf pages, and
-those rows sit in the freelist rather than in a hole. `core/carve` carves the
-hole case only; freed pages are walked, counted and reported (see D11). That is
-the gap the next milestone has to close, and the table exists to keep it visible
-instead of averaging it away.
+those rows sit in the freelist rather than in a hole. `freed_pages` stays low for
+a structural reason: a page that is freed while holding rows that moved elsewhere
+holds stale copies of live rows, and the live-rowid guard drops them (357 drops on
+these fixtures). `freelist` is the case where the whole table was deleted, so no
+surviving row can shadow the stale copies, and recall is 93.4%.
 
 **Risk** — exact tiling rejects more than expected and recall looks bad.
 Response: publish the number. Relaxing the rule is a correctness regression
@@ -165,7 +167,8 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
 
 **Deliverables**
 
-- self-contained HTML report (inline CSS, no network request when opened)
+- ~~self-contained HTML report (inline CSS, no network request when opened)~~ —
+  delivered with the MVP: `report --html`
 - browser entry: File API → `Source`, download of the report, no upload, single
   threaded
 - CLI polish: `-o`, `--fragments` off by default, documented exit codes
@@ -247,17 +250,19 @@ There is no project without carving and the zero-live-re-read rule.
 | `core/carve`: in-page freeblocks, tail-aligned exact tiling, dedupe, tier/confidence/state with `basis` | delivered |
 | `core/report`: deterministic JSON, SHA-256, RFC 3339 from millis | delivered |
 | `core/` root package: `Source` port, `analyze` | delivered |
-| `cmd/mooncarve report`: JSON to stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
+| `cmd/mooncarve report`: JSON or `--html`, stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
 | `cmd/verify`: `decode`, `freelist`, `carve` | delivered |
 | `tests/fixtures/gen.py`: 36 databases, 3 corrupt, 40 delete images with ground truth | delivered (output not committed) |
-| freed-page carving, fragments, `--fragments`, index pages | not started |
-| `core/wal`, `core/journal`, HTML report, browser entry | not started (S3/S4) |
+| freed-page carving (schema-attributed, live-rowid guarded) | delivered |
+| fragments, `--fragments`, index pages | not started |
+| `core/wal`, `core/journal`, browser entry | not started (S3/S4) |
 
 Measured at landing: 25 tests green on wasm, wasm-gc, js and native; 40 delete
 fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches
 `hashlib` on every fixture; core line coverage reported by `moon coverage`.
 
-Known gaps: only in-page freeblocks are carved (freed pages are counted, not
-carved); a recovered record usually has no rowid, because the freeblock header
-overwrites the cell header; `WITHOUT ROWID` tables and `ALTER TABLE` default
-backfill are not compared; `--fragments` prints a notice and reports nothing.
+Known gaps: hole records usually carry no rowid (the freeblock header overwrites
+the cell header), so they are excluded from rowid-based accounting; freed pages
+whose rows fit two tables are dropped rather than attributed; `WITHOUT ROWID`
+tables and `ALTER TABLE` default backfill are not compared; `--fragments` prints a
+notice and reports nothing.

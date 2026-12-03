@@ -5,6 +5,7 @@ import {
   "superbigcup325/mooncarve/core/page",
   "superbigcup325/mooncarve/core/record",
   "superbigcup325/mooncarve/core/btree",
+  "superbigcup325/mooncarve/core/freelist",
   "moonbitlang/core/debug",
   "moonbitlang/core/encoding/hex",
 }
