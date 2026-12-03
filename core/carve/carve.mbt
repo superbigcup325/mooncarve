@@ -202,6 +202,9 @@ fn remember_seen(
 ///|
 pub(all) struct CarveResult {
   records : Array[CarvedRecord]
+  /// Records whose overflow tail could not be read: the inline prefix decoded, the
+  /// rest is missing. Kept apart from `records` so nothing full is mixed with them.
+  fragments : Array[CarvedRecord]
   diagnostics : Array[CarveIssue]
   stats : CarveStats
   /// Every page reachable from a table or an overflow chain.
@@ -915,6 +918,7 @@ pub fn carve(
 ) -> CarveResult {
   let result : CarveResult = {
     records: [],
+    fragments: [],
     diagnostics: [],
     stats: {
       tables: 0,
@@ -954,6 +958,30 @@ pub fn carve(
       (Some(live.length()), Some(signature_of(live)))
     }
     work.push({ name: table.name, walk, column_count, signature, })
+  }
+  // Fragments first: they are the weakest evidence, and a later full record of the
+  // same row should win rather than be hidden behind it.
+  let fragment_seen : Set[String] = Set([])
+  for table in work {
+    for row in table.walk.partial {
+      let key = "\{table.name}\u{1}\{row.rowid.to_string()}"
+      if fragment_seen.contains(key) {
+        continue
+      }
+      fragment_seen.insert(key)
+      result.fragments.push({
+        table: table.name,
+        rowid: Some(row.rowid),
+        tier: Fragment,
+        confidence: Low,
+        state: Deleted,
+        basis: "inline_prefix,overflow_unreadable,\{row.values.length()}/\{row.declared}_columns",
+        provenance: [
+          { page: row.cell.page, offset: row.cell.offset, len: row.cell.len, },
+        ],
+        columns: row.values,
+      })
+    }
   }
   let seen : Seen = { by_key: Map([]), by_identified_payload: Map([]), }
   // Passes that know a rowid run first: a rowid-less sighting of the same bytes

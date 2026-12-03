@@ -66,6 +66,7 @@ pub(all) struct ByteRange {
 pub struct Database {
   header : FileHeader
   page_count : Int32
+  declared_page_count : Int32
   // private fields
 }
 pub fn Database::allocation_map(Self) -> PageMap

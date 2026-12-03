@@ -66,17 +66,11 @@ pub(all) struct AnalyzeOptions {
   mut no_timestamp : Bool
   /// Set by the binding; required when `no_timestamp` is false.
   mut timestamp : String
-  mut include_fragments : Bool
 }
 
 ///|
 pub fn AnalyzeOptions::new(input_name : String) -> AnalyzeOptions {
-  {
-    input_name,
-    no_timestamp: false,
-    timestamp: "1970-01-01T00:00:00Z",
-    include_fragments: false,
-  }
+  { input_name, no_timestamp: false, timestamp: "1970-01-01T00:00:00Z", }
 }
 
 ///|
@@ -271,6 +265,7 @@ pub fn analyze_sources(
   let mut wal_dropped = 0
   let mut journal_records = 0
   let mut base_replaced = 0
+  let mut truncated = 0
   match sources.wal {
     Some(bytes) => {
       let wal = @wal.parse_wal(bytes, page_size)
@@ -351,6 +346,9 @@ pub fn analyze_sources(
   if wal_commit_pages > total_pages {
     total_pages = wal_commit_pages
   }
+  if base_database.declared_page_count > base_database.page_count {
+    truncated = base_database.declared_page_count - base_database.page_count
+  }
   let view = apply_overlay(sources.base, page_size, overlays, total_pages)
   let database = @page.open_database(view) catch {
     error => raise Format(error)
@@ -399,7 +397,15 @@ pub fn analyze_sources(
     }
   }
   let carved = @carve.carve(database, history)
-  let diagnostics = []
+  let diagnostics : Array[@report.Diagnostic] = []
+  if truncated > 0 {
+    diagnostics.push({
+      category: "Format",
+      page: None,
+      offset: None,
+      message: "header claims \{database.declared_page_count} pages, the file holds \{database.page_count}: \{truncated} page(s) are missing and their records cannot be read",
+    })
+  }
   for diagnostic in extra {
     diagnostics.push(diagnostic)
   }
@@ -424,7 +430,7 @@ pub fn analyze_sources(
     },
     diagnostics,
     recovered: carved.records,
-    fragments: [],
+    fragments: carved.fragments,
     carve: carved.stats,
     overlay: {
       wal_frames,

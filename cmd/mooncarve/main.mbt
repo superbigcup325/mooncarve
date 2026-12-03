@@ -4,7 +4,7 @@
 ///|
 fn usage() -> Unit {
   println(
-    "usage: moon run cmd/mooncarve -- report <file.db> [-o out] [--no-timestamp] [--html] [--fragments]",
+    "usage: moon run cmd/mooncarve -- report <file.db> [-o out] [--no-timestamp] [--html]",
   )
 }
 
@@ -24,17 +24,12 @@ async fn main {
   let path = args[2]
   let mut output : String? = None
   let mut no_timestamp = false
-  let mut fragments = false
   let mut html = false
   let mut index = 3
   while index < args.length() {
     match args[index] {
       "--no-timestamp" => {
         no_timestamp = true
-        index += 1
-      }
-      "--fragments" => {
-        fragments = true
         index += 1
       }
       "--html" => {
@@ -96,7 +91,6 @@ async fn main {
   }
   let options = @core.AnalyzeOptions::new(path)
   options.no_timestamp = no_timestamp
-  options.include_fragments = fragments
   options.timestamp = @report.rfc3339_from_millis(@env.now())
   let outcome : Result[@report.Report, @core.AnalyzeError] = Ok(
     @core.analyze_sources({ base: bytes, wal, journal, }, options),
@@ -105,11 +99,6 @@ async fn main {
   }
   match outcome {
     Ok(report) => {
-      if fragments {
-        println(
-          "mooncarve: --fragments is not implemented yet; full records only",
-        )
-      }
       let text = if html {
         @report.render_html(report, no_timestamp)
       } else {

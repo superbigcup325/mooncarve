@@ -235,6 +235,14 @@ pub fn render_html(report : Report, no_timestamp : Bool) -> String {
   out.write_string("</div>\n")
   out.write_string("<h2>Recovered records</h2>\n")
   html_records(report.recovered, out)
+  if !report.fragments.is_empty() {
+    out.write_string("\n<h2>Fragments (inline prefix only)</h2>\n")
+    out.write_string(
+      "<p class=empty>These rows are cut short: their payload continued in an overflow chain that could not be read. " +
+      "The columns shown are the ones that survived; the rest are missing, not empty.</p>\n",
+    )
+    html_records(report.fragments, out)
+  }
   out.write_string("\n<h2>Diagnostics</h2>\n")
   html_diagnostics(report.diagnostics, out)
   out.write_string(

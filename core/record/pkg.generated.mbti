@@ -9,6 +9,8 @@ import {
 // Values
 pub fn body_size(SerialType) -> Int32
 
+pub fn decode_prefix(BytesView, @page.TextEncoding) -> RecordPrefix raise RecordError
+
 pub fn decode_record(BytesView, @page.TextEncoding) -> Record raise RecordError
 
 pub fn decode_record_header(BytesView) -> RecordHeader raise RecordError
@@ -48,6 +50,12 @@ pub(all) struct Record {
 pub(all) struct RecordHeader {
   len : Int32
   columns : Array[SerialType]
+}
+
+pub(all) struct RecordPrefix {
+  values : Array[Value]
+  declared : Int32
+  complete : Bool
 }
 
 #derive(Eq, @debug.Debug)

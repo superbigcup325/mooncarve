@@ -189,3 +189,51 @@ pub fn record_length(bytes : BytesView) -> Int32? {
   }
   Some(total)
 }
+
+///|
+/// A record whose body is cut short: the values that fit, and how many columns
+/// the header declared. Used for a cell whose overflow chain cannot be followed —
+/// the inline prefix is real evidence, the missing tail is not invented.
+pub(all) struct RecordPrefix {
+  values : Array[Value]
+  declared : Int32
+  complete : Bool
+}
+
+///|
+pub fn decode_prefix(
+  bytes : BytesView,
+  encoding : @page.TextEncoding,
+) -> RecordPrefix raise RecordError {
+  let header = decode_record_header(bytes)
+  let values : Array[Value] = []
+  let mut offset = header.len
+  for column in header.columns {
+    let len = body_size(column)
+    if len > bytes.length() - offset {
+      return { values, declared: header.columns.length(), complete: false, }
+    }
+    let content = bytes[offset:offset + len]
+    let value : Value = match column {
+      Null => Null
+      Zero => Integer(0L)
+      One => Integer(1L)
+      Blob(_) => Blob(content.to_owned())
+      Text(_) => Text(decode_text(content, encoding, offset))
+      Integer(_) | Real => {
+        let mut bits = if content[0].to_int() >= 128 { -1L } else { 0L }
+        for byte in content {
+          bits = (bits << 8) | byte.to_int().to_int64()
+        }
+        if column == Real {
+          Real(bits.reinterpret_as_double())
+        } else {
+          Integer(bits)
+        }
+      }
+    }
+    values.push(value)
+    offset += len
+  }
+  { values, declared: header.columns.length(), complete: true, }
+}

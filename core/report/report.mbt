@@ -143,8 +143,8 @@ fn record_json(record : @carve.CarvedRecord, out : StringBuilder) -> Unit {
     out,
     "tier",
     match record.tier {
-      Full => "Full"
-      Fragment => "Fragment"
+      Full => "full"
+      Fragment => "fragment"
     },
   )
   out.write_char(',')
@@ -152,9 +152,9 @@ fn record_json(record : @carve.CarvedRecord, out : StringBuilder) -> Unit {
     out,
     "confidence",
     match record.confidence {
-      High => "High"
-      Medium => "Medium"
-      Low => "Low"
+      High => "high"
+      Medium => "medium"
+      Low => "low"
     },
   )
   out.write_char(',')

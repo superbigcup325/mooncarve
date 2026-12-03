@@ -32,12 +32,25 @@ pub(all) struct Row {
 ///|
 pub struct TableWalk {
   rows : Array[Row]
+  /// Cells whose payload continues in an overflow chain that could not be read.
+  /// The inline prefix still decodes; the tail is gone.
+  partial : Array[PartialRow]
   diagnostics : Array[Diagnostic]
   btree_pages : Set[Int32]
   overflow_pages : Set[Int32]
   overflow_records : Int32
   overflow_failures : Int32
   priv rowids : Set[Int64]
+}
+
+///|
+
+///|
+pub(all) struct PartialRow {
+  rowid : Int64
+  cell : CellRef
+  values : Array[@record.Value]
+  declared : Int32
 }
 
 ///|
@@ -50,6 +63,7 @@ pub fn live_rowids(table : TableWalk) -> Set[Int64] {
 /// Retain rowids from readable live cell headers even if their payload fails.
 pub fn walk_table(database : @page.Database, root : Int64) -> TableWalk {
   let rows : Array[Row] = []
+  let partial : Array[PartialRow] = []
   let diagnostics = []
   let btree_pages : Set[Int32] = Set([])
   let overflow_pages : Set[Int32] = Set([])
@@ -113,6 +127,22 @@ pub fn walk_table(database : @page.Database, root : Int64) -> TableWalk {
             Err(issue) => {
               overflow_failures += 1
               diagnostics.push({ page: id, offset, issue, })
+              // Keep what the inline part still says: a partial row is evidence,
+              // and dropping it silently is how a recovery tool loses data twice.
+              let prefix = @record.decode_prefix(
+                cell.inline_payload,
+                database.header.encoding,
+              ) catch {
+                _ => continue
+              }
+              if !prefix.values.is_empty() {
+                partial.push({
+                  rowid,
+                  cell: cell.location,
+                  values: prefix.values,
+                  declared: prefix.declared,
+                })
+              }
               continue
             }
           }
@@ -138,6 +168,7 @@ pub fn walk_table(database : @page.Database, root : Int64) -> TableWalk {
   rows.sort_by_key(row => row.rowid)
   {
     rows,
+    partial,
     diagnostics,
     btree_pages,
     overflow_pages,

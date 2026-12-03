@@ -33,6 +33,7 @@ pub(all) enum CarveIssue {
 
 pub(all) struct CarveResult {
   records : Array[CarvedRecord]
+  fragments : Array[CarvedRecord]
   diagnostics : Array[CarveIssue]
   stats : CarveStats
   referenced : @set.Set[Int32]

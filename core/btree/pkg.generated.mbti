@@ -49,6 +49,13 @@ pub(all) struct Diagnostic {
   issue : WalkIssue
 }
 
+pub(all) struct PartialRow {
+  rowid : Int64
+  cell : CellRef
+  values : Array[@record.Value]
+  declared : Int32
+}
+
 pub(all) struct Row {
   rowid : Int64
   cell : CellRef
@@ -57,6 +64,7 @@ pub(all) struct Row {
 
 pub struct TableWalk {
   rows : Array[Row]
+  partial : Array[PartialRow]
   diagnostics : Array[Diagnostic]
   btree_pages : @set.Set[Int32]
   overflow_pages : @set.Set[Int32]

@@ -173,7 +173,7 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
   delivered: `web/`, byte-identical reports against the CLI (JSON, HTML, WAL)
 - browser entry: File API → `Source`, download of the report, no upload, single
   threaded
-- CLI polish: `-o`, `--fragments` off by default, documented exit codes
+- CLI polish: `-o`, `--html`, documented exit codes
 - multi-tool comparison table for the same fixtures: `sqlite3 .recover`,
   headless FQLite, sqlite4n6
 - docs: README status and comparison, architecture and roadmap current
@@ -260,7 +260,8 @@ There is no project without carving and the zero-live-re-read rule.
 | freed-page carving (schema-attributed, live-rowid guarded) | delivered |
 | in-page carving of both freeblocks and the unallocated gap | delivered |
 | robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
-| fragments, `--fragments`, index pages | not started |
+| truncated files tolerated (clamped to physical pages) with a diagnostic | delivered |
+| fragments (inline prefix of a cut record), index pages | fragments delivered; index pages not read |
 | browser entry (`web/`) | delivered |
 
 Measured at landing: 25 tests green on wasm, wasm-gc, js and native; 40 delete
@@ -273,5 +274,4 @@ own length varint is lost a coalesced block yields one row rather than all of it
 cells; `WITHOUT ROWID` tables are diagnosed, not read; freed pages whose rows
 fit two tables are dropped rather than attributed; `freelist` and `freed_pages`
 scenarios still lose rows SQLite relocated into live pages; `WITHOUT ROWID` tables
-and `ALTER TABLE` default backfill are not compared; `--fragments` prints a notice
-and reports nothing.
+and `ALTER TABLE` default backfill are not compared.

@@ -2,6 +2,9 @@
 pub struct Database {
   header : FileHeader
   page_count : Int32
+  /// Pages the header claims. Larger than `page_count` when the file was cut
+  /// short: a recovery tool reads what is there and says so.
+  declared_page_count : Int32
   priv bytes : Bytes
 }
 
@@ -13,16 +16,17 @@ pub fn open_database(bytes : Bytes) -> Database raise PageError {
     raise BadFileLength(bytes.length(), header.page_size)
   }
   // SQLite falls back to the physical count for legacy or stale headers.
-  let page_count = if header.page_count != 0U &&
+  let declared = if header.page_count != 0U &&
     header.change_counter == header.version_valid_for {
-    if header.page_count > count.reinterpret_as_uint() {
-      raise BadPageCount(header.page_count, count)
-    }
     header.page_count.reinterpret_as_int()
   } else {
     count
   }
-  { header, page_count, bytes, }
+  // A header promising more pages than the file holds means the file was cut
+  // short. Clamping keeps the readable prefix analysable, which is the whole
+  // point; `declared_page_count` lets the report say what is missing.
+  let page_count = if declared > count { count } else { declared }
+  { header, page_count, declared_page_count: declared, bytes, }
 }
 
 ///|

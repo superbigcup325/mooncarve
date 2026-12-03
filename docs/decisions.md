@@ -232,3 +232,18 @@ Rejected: writing the analysis in JavaScript (it would fork the core); fetching 
 file over HTTP in the page (that is an upload); driving the DOM from MoonBit (it
 would put UI state inside the pure layer's neighbourhood for no gain).
 
+## D16 A cut record is a fragment, and a short file still gets read
+
+Two inputs used to be refused or dropped. A file whose header promises more pages
+than the file holds is now clamped to the physical page count and analysed, with a
+`Format` diagnostic saying how many pages are missing: a truncated database is the
+commonest recovery case, and refusing to look at it is the one answer that helps
+nobody. A cell whose payload continues in an overflow chain that cannot be followed
+keeps the columns its inline prefix still holds and is reported as `tier:
+fragment`, `confidence: low`, with `basis` naming how many columns of how many
+survived. Fragments live in their own array, so a full record and a fragment are
+never mixed.
+
+`--fragments` is gone with this change: fragments are always reported separately,
+so a flag that turned them on would be a flag that turned nothing.
+
