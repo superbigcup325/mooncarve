@@ -98,6 +98,22 @@ WAL_IMAGES = ("4096_utf-8_many", "512_utf-8_many", "4096_utf-16le_many")
 # which is what a crash between commit and journal unlink leaves behind.
 JOURNAL_IMAGES = ("512_utf-8_many", "4096_utf-16be_many")
 
+# A contiguous range of ids is the case that produces coalesced freeblocks: the
+# freed cells sit next to each other, so one slot holds several records. Deleting
+# every third row (the default scenario) never exercises that.
+BULK_IMAGES = ("65536_utf-8_many", "4096_utf-8_many", "512_utf-8_many")
+BULK_PREDICATE = "rowid BETWEEN 100 AND 260"
+
+# Rows wide enough that a handful fill a page, so deleting a narrow run of ids
+# leaves the page alive with one freeblock holding several cells. That is the
+# shape a single-cell scan cannot read: the freeblock header overwrote the first
+# freed cell's header, and each later cell is preceded by the four bytes of the
+# freeblock that replaced its own header.
+COALESCED_IMAGE = "coalesced"
+COALESCED_ROWS = 6
+COALESCED_PAD = 600
+COALESCED_PREDICATE = "id BETWEEN 2 AND 4"
+
 
 def wal_checksum(data, big_endian, s0=0, s1=0):
     for offset in range(0, len(data) - 7, 8):
@@ -307,6 +323,61 @@ def write_truth(image, target, scenario):
         }
 
 
+def write_coalesced_image(path):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("PRAGMA page_size=4096")
+        db.execute("PRAGMA secure_delete=OFF")
+        db.execute("CREATE TABLE samples(id INTEGER PRIMARY KEY, pad TEXT)")
+        db.executemany(
+            "INSERT INTO samples VALUES (?,?)",
+            [(i, chr(64 + i) * COALESCED_PAD) for i in range(1, COALESCED_ROWS + 1)],
+        )
+        db.commit()
+
+
+def write_coalesced_truth(image, target):
+    shutil.copyfile(image, target)
+    with closing(sqlite3.connect(target)) as db, db:
+        db.execute("PRAGMA secure_delete=OFF")
+        before = table_rows(db, "samples")
+        db.execute(f'DELETE FROM "samples" WHERE {COALESCED_PREDICATE}')
+        db.commit()
+        remaining = {live["rowid"] for live in table_rows(db, "samples")}
+        doomed = [row for row in before if row["rowid"] not in remaining]
+        return {
+            "scenario": "coalesced",
+            "table": "samples",
+            "deleted_rows": doomed,
+            "live_rows": table_rows(db, "samples"),
+            "samples": {
+                "page_count": db.execute("PRAGMA page_count").fetchone()[0],
+                "freelist_count": db.execute("PRAGMA freelist_count").fetchone()[0],
+            },
+        }
+
+
+def write_bulk_truth(image, target, scenario="bulk"):
+    """Delete a contiguous id range, then describe what is left."""
+    shutil.copyfile(image, target)
+    with closing(sqlite3.connect(target)) as db, db:
+        db.execute("PRAGMA secure_delete=OFF")
+        before = table_rows(db, "samples")
+        db.execute(f'DELETE FROM "samples" WHERE {BULK_PREDICATE}')
+        db.commit()
+        remaining = {live["rowid"] for live in table_rows(db, "samples")}
+        doomed = [row for row in before if row["rowid"] not in remaining]
+        return {
+            "scenario": scenario,
+            "table": "samples",
+            "deleted_rows": doomed,
+            "live_rows": table_rows(db, "samples"),
+            "samples": {
+                "page_count": db.execute("PRAGMA page_count").fetchone()[0],
+                "freelist_count": db.execute("PRAGMA freelist_count").fetchone()[0],
+            },
+        }
+
+
 def oracle(db, page_size, encoding, scenario):
     integrity = db.execute("PRAGMA integrity_check").fetchall()
     if integrity != [("ok",)]:
@@ -395,6 +466,33 @@ def generate(out, seed):
                         deleted_count += 1
                     image.replace(out / "ok" / image.name)
                     count += 1
+
+    # One page, several rows wide enough to matter, deleted in the middle: the
+    # freeblock that results holds more than one cell.
+    coalesced = out / "ok" / f"{COALESCED_IMAGE}.db"
+    write_coalesced_image(coalesced)
+    with closing(sqlite3.connect(coalesced)) as db:
+        expected = oracle(db, 4096, "UTF-8", "ok")
+    (out / "expect" / f"{COALESCED_IMAGE}.json").write_text(
+        json.dumps(expected, ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )
+    truth = write_coalesced_truth(coalesced, out / "deleted" / f"{COALESCED_IMAGE}.db")
+    (out / "deleted" / f"{COALESCED_IMAGE}.json").write_text(
+        json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )
+    deleted_count += 1
+
+    # Bulk deletes: a contiguous id range leaves coalesced freeblocks, one slot
+    # holding several records.
+    for name in BULK_IMAGES:
+        truth = write_bulk_truth(out / "ok" / f"{name}.db", out / "deleted" / f"{name}_bulk.db")
+        (out / "deleted" / f"{name}_bulk.json").write_text(
+            json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        deleted_count += 1
 
     # Sidecar images: the same delete, but the evidence lives in a WAL or a
     # rollback journal rather than in a page hole.

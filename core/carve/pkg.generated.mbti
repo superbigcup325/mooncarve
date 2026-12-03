@@ -51,6 +51,7 @@ pub(all) struct CarveStats {
   mut freed_pages_scanned : Int32
   mut freed_records : Int32
   mut live_rowid_rejected : Int32
+  mut ambiguous_slots : Int32
   mut history_pages_scanned : Int32
   mut history_records : Int32
   mut superseded_records : Int32

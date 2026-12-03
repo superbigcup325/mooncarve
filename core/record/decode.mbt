@@ -175,6 +175,21 @@ pub fn body_size(serial : SerialType) -> Int32 {
 }
 
 ///|
+/// Record length and column count from the header alone: no values are decoded, so
+/// a caller can reject a candidate reading without paying for a full decode.
+pub fn record_shape(bytes : BytesView) -> (Int32, Int32)? {
+  let header = decode_record_header(bytes) catch { _ => return None }
+  let mut total = header.len
+  for serial in header.columns {
+    total += body_size(serial)
+  }
+  if total > bytes.length() {
+    return None
+  }
+  Some((total, header.columns.length()))
+}
+
+///|
 /// Total length of the record starting at byte 0, header included. Carving uses
 /// this to walk a freed slot record by record: with the length known from the
 /// record's own header, a slot can only be tiled in one way per start offset.

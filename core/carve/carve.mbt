@@ -95,6 +95,7 @@ pub(all) struct CarveStats {
   mut freed_pages_scanned : Int32
   mut freed_records : Int32
   mut live_rowid_rejected : Int32
+  mut ambiguous_slots : Int32
   mut history_pages_scanned : Int32
   mut history_records : Int32
   mut superseded_records : Int32
@@ -119,6 +120,10 @@ priv struct Seen {
   // Records that carry a rowid, indexed by payload: only these may absorb a
   // rowid-less sighting of the same bytes.
   by_identified_payload : Map[String, Int32]
+  // Sightings with no rowid, queued by payload. A row recovered from a page hole
+  // and again from a freed page is one row; when the page kept the rowid, the
+  // queued sighting is upgraded rather than reported twice.
+  anonymous : Map[String, Array[Int32]]
 }
 
 ///|
@@ -166,13 +171,32 @@ fn merge_seen(
     result.records[index].provenance.push(provenance)
     return true
   }
-  if rowid is None {
-    match seen.by_identified_payload.get(payload_key(table, columns)) {
-      Some(index) => {
-        result.records[index].provenance.push(provenance)
-        return true
+  match rowid {
+    None =>
+      match seen.by_identified_payload.get(payload_key(table, columns)) {
+        Some(index) => {
+          result.records[index].provenance.push(provenance)
+          return true
+        }
+        None => ()
       }
-      None => ()
+    Some(found) => {
+      let payload = payload_key(table, columns)
+      match seen.anonymous.get(payload) {
+        Some(queue) =>
+          if !queue.is_empty() {
+            let index = queue.remove(0)
+            result.records[index].rowid = Some(found)
+            result.records[index].provenance.push(provenance)
+            seen.by_identified_payload.set(payload, index)
+            seen.by_key.set(
+              record_key(table, Some(found), columns, provenance),
+              index,
+            )
+            return true
+          }
+        None => ()
+      }
     }
   }
   false
@@ -190,12 +214,18 @@ fn remember_seen(
   // Called after the push, so the record just added sits at length - 1.
   let index = result.records.length() - 1
   seen.by_key.set(record_key(table, rowid, columns, provenance), index)
-  if rowid is Some(_) {
-    let payload = payload_key(table, columns)
-    match seen.by_identified_payload.get(payload) {
-      Some(_) => ()
-      None => seen.by_identified_payload.set(payload, index)
-    }
+  let payload = payload_key(table, columns)
+  match rowid {
+    Some(_) =>
+      match seen.by_identified_payload.get(payload) {
+        Some(_) => ()
+        None => seen.by_identified_payload.set(payload, index)
+      }
+    None =>
+      match seen.anonymous.get(payload) {
+        Some(queue) => queue.push(index)
+        None => seen.anonymous.set(payload, [index])
+      }
   }
 }
 
@@ -429,84 +459,187 @@ fn overlaps(
 }
 
 ///|
-/// A tiling of one freed slot: consecutive records that together cover it.
+/// A tiling of one freed slot: records plus the rowid each later record carried
+/// when its cell header survived.
 priv struct Tiling {
-  records : Array[(Int32, @record.Record)]
+  records : Array[(Int32, @record.Record, Int64?)]
 }
 
 ///|
-/// Start offsets from which a chain of records reaches the slot boundary exactly.
-/// Only record headers are read here — no values are decoded — so a slot of any
-/// size is scanned in one pass per offset instead of a full decode per offset.
-fn tiling_starts(
+/// Record length at every offset inside the slot, 0 where no record starts. Only
+/// headers are read: no values are decoded here.
+fn slot_lengths(
   bytes : BytesView,
   slot_start : Int32,
   slot_end : Int32,
 ) -> Array[Int32] {
   let n = slot_end - slot_start
-  let length : Array[Int32] = Array::make(n, 0)
+  let lengths : Array[Int32] = Array::make(n, 0)
   for i in 0..<n {
-    let remaining = bytes[slot_start + i:slot_end]
-    match @record.record_length(remaining) {
-      Some(value) => if value > 0 && i + value <= n { length[i] = value }
+    match @record.record_length(bytes[slot_start + i:slot_end]) {
+      Some(value) => if value > 0 && i + value <= n { lengths[i] = value }
       None => ()
     }
   }
-  // reach[i]: a chain starting at i lands exactly on n.
-  let reach : Array[Bool] = Array::make(n + 1, false)
-  reach[n] = true
-  let mut i = n - 1
-  while i >= 0 {
-    let step = length[i]
-    if step > 0 && reach[i + step] {
-      reach[i] = true
-    }
-    i -= 1
-  }
-  let starts : Array[Int32] = []
-  for offset in 0..<n {
-    if reach[offset] {
-      starts.push(slot_start + offset)
-    }
-  }
-  starts
+  lengths
 }
 
 ///|
-/// Decode the chain beginning at `start`. Fails when a record does not decode or
-/// does not carry the table's column count.
+/// A surviving cell header at absolute offset `p`: payload size, rowid, and the
+/// claim that a record of exactly that size starts right after it. Only a header
+/// whose claim checks out is returned, which is what makes the rowid trustworthy.
+fn verified_header(
+  bytes : BytesView,
+  p : Int32,
+  slot_start : Int32,
+  slot_end : Int32,
+  lengths : Array[Int32],
+) -> (Int32, Int64)? {
+  if p + 3 > slot_end {
+    return None
+  }
+  let header = bytes[p:slot_end]
+  let (size, size_width) = @record.decode_sqlite_varint(header, 0) catch {
+    _ => return None
+  }
+  if size < 0L || size > 2147483647L || size_width >= header.length() {
+    return None
+  }
+  let (rowid, rowid_width) = @record.decode_sqlite_varint(
+    header[size_width:],
+    0,
+  ) catch {
+    _ => return None
+  }
+  let gap = size_width + rowid_width
+  if gap < 2 || gap > 9 {
+    return None
+  }
+  let next = p + gap - slot_start
+  if next < 0 || next >= lengths.length() {
+    return None
+  }
+  if lengths[next] == size.to_int() {
+    Some((gap, rowid))
+  } else {
+    None
+  }
+}
+
+///|
+/// Reachability inside one slot. `gap[i]` is how many bytes follow the record that
+/// starts at i before the next record: 0 when the record ends the slot, the width
+/// of a verified cell header, or the four bytes of a freeblock header that
+/// replaced one.
+priv struct SlotPaths {
+  reach : Array[Bool]
+  gap : Array[Int32]
+  rowid : Array[Int64?]
+}
+
+///|
+fn slot_paths(
+  bytes : BytesView,
+  slot_start : Int32,
+  slot_end : Int32,
+) -> SlotPaths {
+  let n = slot_end - slot_start
+  let lengths = slot_lengths(bytes, slot_start, slot_end)
+  let reach : Array[Bool] = Array::make(n + 1, false)
+  let gap : Array[Int32] = Array::make(n + 1, 0)
+  let rowids : Array[Int64?] = Array::make(n + 1, None)
+  reach[n] = true
+  let mut i = n - 1
+  while i >= 0 {
+    let step = lengths[i]
+    if step > 0 && i + step <= n {
+      if i + step == n {
+        reach[i] = true
+        gap[i] = 0
+      } else {
+        let mut done = false
+        match
+          verified_header(
+            bytes,
+            slot_start + i + step,
+            slot_start,
+            slot_end,
+            lengths,
+          ) {
+          Some((header_len, rowid)) => {
+            let at = i + step + header_len
+            if at < n && reach[at] {
+              reach[i] = true
+              gap[i] = header_len
+              rowids[i] = Some(rowid)
+              done = true
+            }
+          }
+          None => ()
+        }
+        if !done {
+          // The four bytes are a freeblock header that replaced the cell header.
+          let at = i + step + 4
+          if at < n && lengths[at] > 0 && reach[at] {
+            reach[i] = true
+            gap[i] = 4
+          }
+        }
+      }
+    }
+    i -= 1
+  }
+  { reach, gap, rowid: rowids, }
+}
+
+///|
+/// Decode the chain starting at slot-relative `start`, following the gaps the
+/// reachability pass chose. Fails when a record does not decode or does not carry
+/// the table's column count.
 fn build_tiling(
   bytes : BytesView,
+  slot_start : Int32,
   start : Int32,
   slot_end : Int32,
+  paths : SlotPaths,
   encoding : @page.TextEncoding,
   column_count : Int32,
 ) -> Tiling? {
-  let records : Array[(Int32, @record.Record)] = []
-  let mut offset = start
-  while offset < slot_end {
-    let view = bytes[offset:slot_end]
-    let length = match @record.record_length(view) {
+  let records : Array[(Int32, @record.Record, Int64?)] = []
+  let mut at = start
+  let mut claimed : Int64? = None
+  while at < slot_end - slot_start {
+    let length = match @record.record_length(bytes[slot_start + at:slot_end]) {
       Some(length) => length
       None => return None
     }
-    if length <= 0 || offset + length > slot_end {
+    if length <= 0 || slot_start + at + length > slot_end {
       return None
     }
-    let record = @record.decode_record(bytes[offset:offset + length], encoding) catch {
+    let record = @record.decode_record(
+      bytes[slot_start + at:slot_start + at + length],
+      encoding,
+    ) catch {
       _ => return None
     }
     if record.values.length() != column_count {
       return None
     }
-    records.push((offset, record))
-    offset += length
+    records.push((slot_start + at, record, claimed))
+    let next = at + length + paths.gap[at]
+    claimed = paths.rowid[at]
+    if next <= at {
+      return None
+    }
+    at = next
+    if records.length() > 4096 {
+      return None
+    }
   }
-  if offset == slot_end && !records.is_empty() {
-    Some({ records, })
-  } else {
-    None
+  if at != slot_end - slot_start || records.is_empty() {
+    return None
   }
+  Some({ records, })
 }
 
 ///|
@@ -519,15 +652,20 @@ fn tile_slot(
   column_count : Int32,
 ) -> Array[Tiling] {
   let tilings : Array[Tiling] = []
-  for start in tiling_starts(bytes, slot_start, slot_end) {
-    match build_tiling(bytes, start, slot_end, encoding, column_count) {
-      Some(tiling) => {
-        tilings.push(tiling)
-        if tilings.length() > 1 {
-          break
-        }
+  let n = slot_end - slot_start
+  if n <= 0 {
+    return tilings
+  }
+  let paths = slot_paths(bytes, slot_start, slot_end)
+  for start in 0..<n {
+    if paths.reach[start] {
+      match
+        build_tiling(
+          bytes, slot_start, start, slot_end, paths, encoding, column_count,
+        ) {
+        Some(tiling) => tilings.push(tiling)
+        None => ()
       }
-      None => ()
     }
   }
   tilings
@@ -566,25 +704,32 @@ fn carve_slot(
     result.stats.blocks_rejected += 1
     return
   }
+  // More than one tiling means several starts reach the slot end. The earliest is
+  // taken — the freeblock header replaced the first freed cell's own header, so a
+  // later start is a parse shifted into a record — and the count is kept so a
+  // reader can see how often the page was ambiguous.
   if tilings.length() > 1 {
-    result.diagnostics.push(
-      AmbiguousSlot(page_id, slot_start, tilings.length()),
-    )
-    result.stats.blocks_rejected += 1
-    return
+    result.stats.ambiguous_slots += 1
   }
   result.stats.blocks_accepted += 1
   let tiling = tilings[0]
   for offset_record in tiling.records {
-    let (offset, record) = offset_record
+    let (offset, record, recovered_rowid) = offset_record
     let len = slot_end - offset
     let provenance : Provenance = { page: page_id, offset, len, }
-    if merge_seen(seen, result, table, None, record.values, provenance) {
+    if merge_seen(
+        seen,
+        result,
+        table,
+        recovered_rowid,
+        record.values,
+        provenance,
+      ) {
       continue
     }
     result.records.push({
       table,
-      rowid: None,
+      rowid: recovered_rowid,
       tier: Full,
       confidence: High,
       state: Deleted,
@@ -592,7 +737,14 @@ fn carve_slot(
       provenance: [provenance],
       columns: record.values,
     })
-    remember_seen(seen, result, table, None, record.values, provenance)
+    remember_seen(
+      seen,
+      result,
+      table,
+      recovered_rowid,
+      record.values,
+      provenance,
+    )
   }
 }
 
@@ -798,6 +950,14 @@ fn carve_freed_pages(
         ],
         columns: row.record.values,
       })
+      remember_seen(
+        seen,
+        result,
+        table.name,
+        Some(row.rowid),
+        row.record.values,
+        provenance,
+      )
       result.stats.freed_records += 1
     }
   }
@@ -934,6 +1094,7 @@ pub fn carve(
       freed_pages_scanned: 0,
       freed_records: 0,
       live_rowid_rejected: 0,
+      ambiguous_slots: 0,
       history_pages_scanned: 0,
       history_records: 0,
       superseded_records: 0,
@@ -989,7 +1150,11 @@ pub fn carve(
       })
     }
   }
-  let seen : Seen = { by_key: Map([]), by_identified_payload: Map([]), }
+  let seen : Seen = {
+    by_key: Map([]),
+    by_identified_payload: Map([]),
+    anonymous: Map([]),
+  }
   // Passes that know a rowid run first: a rowid-less sighting of the same bytes
   // then folds into them instead of being reported a second time.
   let freelist = @freelist.walk_freelist(database)

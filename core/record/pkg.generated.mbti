@@ -25,6 +25,8 @@ pub fn encode_varint(UInt64) -> Array[Byte]
 
 pub fn record_length(BytesView) -> Int32?
 
+pub fn record_shape(BytesView) -> (Int32, Int32)?
+
 pub fn serial_type_of(Int64) -> SerialType raise RecordError
 
 // Errors

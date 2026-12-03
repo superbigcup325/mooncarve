@@ -103,14 +103,16 @@ freed leaf pages attributed through the schema with a live-rowid guard;
 `core/report` renders deterministic JSON and a self-contained HTML page with
 SHA-256; `cmd/mooncarve report` is the native entry.
 
-Measured on 40 delete fixtures (`gen.py`, seed 20261202), independently
+Measured on 49 delete fixtures (`gen.py`, seed 20261202), independently
 recomputed from the report JSON:
 
 | Scenario | Deleted | Recovered | Precision | Recall | live_reread |
 |---|---|---|---|---|---|
-| `in_page` (26 fixtures, `freelist_count = 0`) | 4104 | 3476 | 100% | 84.6% | 0 |
-| `freed_pages` (10 fixtures, deletes emptied pages) | 2592 | 237 | 100% | 9.1% | 0 |
+| `in_page` (26 fixtures, `freelist_count = 0`) | 4104 | 3617 | 100% | 88.1% | 0 |
+| `bulk` (3 fixtures, a contiguous id range) | 483 | 289 | 100% | 59.8% | 0 |
+| `freed_pages` (10 fixtures, deletes emptied pages) | 2592 | 238 | 100% | 9.1% | 0 |
 | `freelist` (4 fixtures, table emptied) | 4424 | 4134 | 100% | 93.4% | 0 |
+| `coalesced` (1 fixture, several freed cells in one block) | 3 | 0 | — | 0% | 0 |
 
 The scenario label comes from the file after the delete, not from the intent of
 the test: on 512-byte pages a third of the rows can empty whole leaf pages, and
@@ -119,6 +121,13 @@ a structural reason: a page that is freed while holding rows that moved elsewher
 holds stale copies of live rows, and the live-rowid guard drops them (357 drops on
 these fixtures). `freelist` is the case where the whole table was deleted, so no
 surviving row can shadow the stale copies, and recall is 93.4%.
+
+`bulk` is the shape a mass delete leaves: a contiguous id range frees whole leaf
+pages, so most of those rows are in the freelist rather than in a hole, and the
+scenario scores like `freed_pages` does. `coalesced` is measured at zero and kept
+in the table rather than dropped: one freeblock holding several freed cells loses
+the leading byte of the first record header, and the carver does not yet rebuild
+it (D18).
 
 **Risk** — exact tiling rejects more than expected and recall looks bad.
 Response: publish the number. Relaxing the rule is a correctness regression

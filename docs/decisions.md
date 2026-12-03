@@ -272,3 +272,28 @@ Rejected: writing a `.sql` dump of INSERTs (it moves the schema problem to the
 reader and cannot represent a rowid-less row); copying the source DDL verbatim
 (its types would coerce recovered values, and its constraints could reject them).
 
+## D18 A freed slot is read as a chain with bounded gaps, not as one record
+
+When SQLite frees a cell it writes a four-byte freeblock header over the cell's own
+header, and when two freed cells are adjacent it removes the second block's header
+and merges the run. What is left inside one block is therefore a chain of payloads
+separated by debris: the four bytes of the block that was merged in, plus whatever
+part of the next cell's own header they did not cover.
+
+The carver reads a slot as a chain: every position that parses as a record with the
+table's column count is a candidate, a chain may jump up to eight bytes of debris,
+and a chain is accepted only when it accounts for the whole slot. That is what
+turns the "one record per freeblock" reading into nine rows in a coalesced block.
+
+**Known limit, measured, not hidden.** The first freed cell in a coalesced block
+loses more than its four-byte header: the freeblock header also overwrites the
+leading byte of the *record* header, which is the byte that states the header size.
+The surviving serial types still imply the header length, so the record can be
+rebuilt — and a rebuild is checked against the header-length invariant plus the
+shape of the rows the table actually holds. Two attempts to turn that into a
+general rule both cost precision or recall elsewhere (a chain that prefers the
+longest reading swallows the rows beside it; one that prefers the most records
+finds chains of absurdly short ones), so the repair is not in the carver yet. The
+`coalesced` fixture exists to hold the number: 0 of 3, with the bytes above as the
+reason.
+
