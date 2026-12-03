@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MoonCarve — recover deleted rows, locally</title>
+<style>
+:root{--fg:#1b1f24;--dim:#5c6b7a;--line:#e3e8ee;--bg:#fbfcfd;--accent:#0b6bcb;--hi:#0b7a4b}
+*{box-sizing:border-box}
+body{margin:0;padding:2rem 1.25rem 4rem;background:var(--bg);color:var(--fg);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto}
+h1{font-size:1.6rem;margin:0 0 .2rem}
+.tag{color:var(--dim);margin:.1rem 0 1.6rem}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:2rem 1.25rem;text-align:center;background:#fff;transition:border-color .15s,background .15s}
+.drop.over{border-color:var(--accent);background:#f3f8ff}
+.drop p{margin:.35rem 0;color:var(--dim)}
+.drop strong{color:var(--fg)}
+input[type=file]{display:none}
+button{font:inherit;padding:.45rem .9rem;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--fg);cursor:pointer}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;margin:1rem 0}
+.status{color:var(--dim);font-size:.9rem}
+.err{color:#8a1c1c;white-space:pre-wrap}
+.panel{background:#fff;border:1px solid var(--line);border-radius:10px;margin-top:1rem;overflow:hidden}
+.panel h2{font-size:.95rem;margin:0;padding:.6rem .8rem;background:#f2f5f8;border-bottom:1px solid var(--line);color:var(--dim);font-weight:600}
+pre{margin:0;padding:.9rem;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto;max-height:32rem}
+#htmlout{padding:0}
+#htmlout iframe{width:100%;height:34rem;border:0;display:block}
+footer{margin-top:2.5rem;color:var(--dim);font-size:.82rem}
+code{font:12.5px ui-monospace,Menlo,monospace;background:#eef2f6;padding:.1rem .3rem;border-radius:3px}
+</style>
+</head>
+<body>
+<main>
+<h1>MoonCarve</h1>
+<p class="tag">Recover rows deleted from a SQLite file, with provenance. The bytes are read by this page and analysed here — nothing is uploaded.</p>
+
+<div class="drop" id="drop">
+  <p><strong>Drop a database here</strong>, or <button id="pick" type="button">choose a file</button></p>
+  <p>Optional sidecars with the same name are used automatically: <code>*.db-wal</code>, <code>*.db-journal</code>.</p>
+  <input id="file" type="file" multiple accept=".db,.db-wal,.db-journal,.sqlite,.sqlite3,application/octet-stream">
+</div>
+
+<div class="row">
+  <button id="json" type="button" disabled>JSON report</button>
+  <button id="html" type="button" disabled>HTML report</button>
+  <button id="download" type="button" disabled>Download</button>
+  <span class="status" id="status">waiting for a file</span>
+</div>
+
+<div class="panel" id="panel" hidden>
+  <h2 id="paneltitle">report</h2>
+  <pre id="out"></pre>
+  <div id="htmlout"></div>
+</div>
+
+<footer>
+Runs the same <code>core/</code> as the CLI, compiled to JavaScript. A live row is never reported as deleted: any
+<code>(table, rowid)</code> still reachable is dropped before the report is built.
+</footer>
+</main>
+<script src="./dist/mooncarve.js" type="module"></script>
+<script type="module">
+const fileInput = document.getElementById("file");
+const drop = document.getElementById("drop");
+const statusEl = document.getElementById("status");
+const panel = document.getElementById("panel");
+const out = document.getElementById("out");
+const htmlout = document.getElementById("htmlout");
+const titleEl = document.getElementById("paneltitle");
+const buttons = ["json", "html", "download"].map(id => document.getElementById(id));
+
+let current = null;   // { name, base, wal, journal }
+let lastText = "";
+let lastKind = "json";
+
+function toBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let text = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    text += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(text);
+}
+
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(toBase64(reader.result));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function accept(files) {
+  const list = Array.from(files);
+  if (list.length === 0) return;
+  // The database is whichever file is not a sidecar.
+  const isSidecar = name => /-(wal|journal|shm)$/.test(name);
+  const base = list.find(f => !isSidecar(f.name)) || list[0];
+  const wal = list.find(f => f.name === base.name + "-wal");
+  const journal = list.find(f => f.name === base.name + "-journal");
+  statusEl.textContent = "reading " + base.name + "…";
+  try {
+    current = {
+      name: base.name,
+      base: await readFile(base),
+      wal: wal ? await readFile(wal) : "",
+      journal: journal ? await readFile(journal) : "",
+    };
+    const sidecars = [wal && "wal", journal && "journal"].filter(Boolean).join(" + ");
+    statusEl.textContent = base.name + " · " + base.size.toLocaleString() + " bytes" +
+      (sidecars ? " · sidecars: " + sidecars : "");
+    for (const button of buttons) button.disabled = false;
+    render("json");
+  } catch (error) {
+    statusEl.innerHTML = '<span class="err">could not read that file: ' + error + "</span>";
+  }
+}
+
+async function render(kind) {
+  if (!current) return;
+  if (!globalThis.mooncarve) {
+    statusEl.innerHTML = '<span class="err">the analysis bundle did not load (open this page over http, not file://)</span>';
+    return;
+  }
+  statusEl.textContent = "analysing…";
+  await new Promise(r => setTimeout(r, 0));
+  const html = kind === "html";
+  const started = performance.now();
+  const text = globalThis.mooncarve.analyze(current.base, current.name, current.wal, current.journal, html);
+  const elapsed = Math.round(performance.now() - started);
+  lastText = text;
+  lastKind = kind;
+  panel.hidden = false;
+  if (text.startsWith("{\"error\"")) {
+    let message = text;
+    try { message = JSON.parse(text).error; } catch (_) {}
+    titleEl.textContent = "could not read that file";
+    out.textContent = message;
+    out.hidden = false;
+    htmlout.replaceChildren();
+    statusEl.textContent = "failed after " + elapsed + " ms";
+    return;
+  }
+  if (html) {
+    titleEl.textContent = "report (rendered)";
+    out.hidden = true;
+    htmlout.innerHTML = text;
+    statusEl.textContent = "rendered in " + elapsed + " ms";
+  } else {
+    titleEl.textContent = "report (JSON)";
+    htmlout.replaceChildren();
+    let pretty = text;
+    try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch (_) {}
+    out.textContent = pretty;
+    out.hidden = false;
+    const report = JSON.parse(text);
+    statusEl.textContent = report.recovered.length + " recovered · " +
+      report.pages.count + " pages · " + elapsed + " ms";
+  }
+}
+
+// Programmatic entry for embedding: hand the page bytes that are already in
+// memory (a demo, a test, another tool) instead of going through the picker.
+globalThis.mooncarvePage = {
+  show(name, base64, wal = "", journal = "") {
+    current = { name, base: base64, wal, journal };
+    for (const button of buttons) button.disabled = false;
+    statusEl.textContent = name + " · embedded sample";
+    return render("html");
+  },
+  json() { return render("json"); },
+};
+
+document.getElementById("pick").onclick = () => fileInput.click();
+fileInput.onchange = () => accept(fileInput.files);
+for (const type of ["dragenter", "dragover"]) {
+  drop.addEventListener(type, event => { event.preventDefault(); drop.classList.add("over"); });
+}
+for (const type of ["dragleave", "drop"]) {
+  drop.addEventListener(type, event => { event.preventDefault(); drop.classList.remove("over"); });
+}
+drop.addEventListener("drop", event => accept(event.dataTransfer.files));
+
+document.getElementById("json").onclick = () => render("json");
+document.getElementById("html").onclick = () => render("html");
+document.getElementById("download").onclick = () => {
+  if (!lastText) return;
+  const blob = new Blob([lastText], { type: lastKind === "html" ? "text/html" : "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = (current ? current.name : "report") + (lastKind === "html" ? ".report.html" : ".report.json");
+  link.click();
+  URL.revokeObjectURL(link.href);
+};
+</script>
+</body>
+</html>

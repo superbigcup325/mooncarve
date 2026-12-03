@@ -214,3 +214,21 @@ must not panic, must not read out of bounds, and must render the same bytes twic
 The seeded generator means a failing mutant is reproducible from its index alone.
 48 mutants over six images: 18 analyzed, 30 rejected cleanly, 0 failures.
 
+## D15 The browser binding hands the page one function
+
+This toolchain has no `link.js.exports` and no way to call a MoonBit library from
+a page directly, so `web/` is an executable bundle whose `main` registers a single
+handler on `globalThis` through `extern "js"`. The page reads files with the File
+API, base64-encodes them, and calls
+`analyze(base, name, wal, journal, html) -> String`.
+
+Bytes cross the boundary as base64 rather than as a typed array: it keeps the
+marshalling rule trivial (`@base64.decode` on one side, `btoa` on the other) and
+makes the call testable without a DOM file picker. The clock is not consulted, so
+the report is reproducible and can be compared to the CLI's output byte for byte;
+the cross-target test does exactly that for JSON, for HTML and for a WAL sidecar.
+
+Rejected: writing the analysis in JavaScript (it would fork the core); fetching the
+file over HTTP in the page (that is an upload); driving the DOM from MoonBit (it
+would put UI state inside the pure layer's neighbourhood for no gain).
+

@@ -169,6 +169,8 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
 
 - ~~self-contained HTML report (inline CSS, no network request when opened)~~ —
   delivered with the MVP: `report --html`
+- ~~browser entry: File API → `Source`, download of the report, no upload~~ —
+  delivered: `web/`, byte-identical reports against the CLI (JSON, HTML, WAL)
 - browser entry: File API → `Source`, download of the report, no upload, single
   threaded
 - CLI polish: `-o`, `--fragments` off by default, documented exit codes
@@ -236,7 +238,7 @@ Order when a sprint actually slips:
 The page → record → b-tree → freelist → carving → report → CLI chain is not cut.
 There is no project without carving and the zero-live-re-read rule.
 
-## Status, 2026-12-03 (S1 + S2 + S3 landed)
+## Status, 2026-12-03 (S1–S4 landed)
 
 | Area | State |
 |---|---|
@@ -259,7 +261,7 @@ There is no project without carving and the zero-live-re-read rule.
 | in-page carving of both freeblocks and the unallocated gap | delivered |
 | robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
 | fragments, `--fragments`, index pages | not started |
-| browser entry | not started (S4) |
+| browser entry (`web/`) | delivered |
 
 Measured at landing: 25 tests green on wasm, wasm-gc, js and native; 40 delete
 fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches

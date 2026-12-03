@@ -42,6 +42,11 @@ jobs:
         run: moon test --target all
       - name: Test (release)
         run: moon test --release --target all
+      - name: Browser bundle builds
+        run: |
+          moon check --target js --deny-warn
+          moon build --target js --release web
+          test -s _build/js/release/build/web/web.js
       - name: Interface diff
         run: |
           moon info

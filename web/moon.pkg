@@ -1,0 +1,13 @@
+// Browser entry. Same core, same report; the File API plays the role that
+// `@fs` plays in the native CLI, and nothing leaves the machine.
+
+import {
+  "superbigcup325/mooncarve/core",
+  "superbigcup325/mooncarve/core/report",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/debug",
+}
+
+supported_targets = "js"
+
+pkgtype(kind: "executable")

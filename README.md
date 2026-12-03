@@ -8,13 +8,14 @@ CLI and a browser page that never uploads your file.
 the freeblocks inside a page, so a row deleted into a page hole stays invisible.
 MoonCarve reads both, and every recovered record carries where it came from.
 
-> Status: **S1–S3 work** (sprint 3 of 4). `mooncarve report` reads a database,
+> Status: **S1–S4 work** (all four sprints landed). `mooncarve report` reads a database,
 > carves rows deleted into page freeblocks *and* rows left on freed pages, and
 > applies the `-wal` and `-journal` sidecars, and writes a deterministic JSON or
 > self-contained HTML report with provenance. On the fixtures: 100% precision,
 > 100% recall where the evidence is a WAL or journal, 84.6% for in-page
 > deletions, 93.4% when a whole table was deleted, zero live rows re-reported.
-> The browser entry is not in yet — see [docs/ROADMAP.md](docs/ROADMAP.md).
+> The same core also runs in the browser with no upload —
+> see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it does
 
@@ -31,7 +32,7 @@ MoonCarve reads both, and every recovered record carries where it came from.
 | Reproducible report | shipped (JSON, HTML) | SHA-256 of the input, sorted output, `--no-timestamp` for byte comparison, one self-contained page with no external request |
 | Rebuild into `.db` | planned | full rows and fragments in separate tables |
 | WAL and rollback journal | planned | WAL frames by commit boundary; rollback journal replayed for `DELETE` mode |
-| Browser entry | planned | the same core behind a File API adapter, no upload |
+| Browser entry | shipped | `web/`: the same core compiled to JavaScript, File API as the `Source` adapter, report rendered in the page, no upload |
 
 ## What it does not do
 
