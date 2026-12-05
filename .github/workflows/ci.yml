@@ -107,6 +107,10 @@ jobs:
           moon run cmd/verify -- journal tests/fixtures/data/deleted
       - name: Carve metrics (fails on live_reread, prints denominators)
         run: moon run cmd/verify -- carve tests/fixtures/data/deleted
+      - name: Carve metrics on the update workload (nothing deleted, live_reread must be 0)
+        run: moon run cmd/verify -- carve tests/fixtures/data/updated
+      - name: Carve metrics on the edge fixtures (duplicate payloads, rowid reuse, two tables)
+        run: moon run cmd/verify -- carve tests/fixtures/data/edge
       - name: A truncated file is read as far as it goes
         run: |
           moon run cmd/mooncarve -- report tests/fixtures/data/partial/truncated.db --no-timestamp -o "$RUNNER_TEMP/cut.json"
