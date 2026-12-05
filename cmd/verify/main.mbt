@@ -103,7 +103,7 @@ async fn main {
     _ => {
       println("usage: moon run cmd/verify -- decode <dir>")
       println("       moon run cmd/verify -- freelist <dir>")
-      println("       moon run cmd/verify -- carve  <deleted-dir>")
+      println("       moon run cmd/verify -- carve  <fixture-dir>")
       println("       moon run cmd/verify -- wal    <dir>   (reads *.db-wal)")
       println(
         "       moon run cmd/verify -- journal <dir>  (reads *.db-journal)",
