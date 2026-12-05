@@ -18,7 +18,7 @@ testable against bytes without a filesystem.
 | I2 | Same input, same report bytes | explicit sorting before output, one timestamp field, two-run diff in CI |
 | I3 | No input panics | every read bounds-checked, failures are typed `suberror` |
 | I4 | Every recovered record carries provenance and a `basis` | `CellRef` is a required field of every result, never optional |
-| I5 | A live row is never reported as deleted | complement-first carving plus `live_rowids` exclusion (D2), asserted on the whole corpus |
+| I5 | A live row is never reported as deleted | complement-first carving plus `live_rowids` exclusion (D2); `cmd/verify carve` computes an identity-aware `live_reread` and exits non-zero on any, on the whole corpus |
 
 ## 2 Layers and dependency direction
 
@@ -100,8 +100,9 @@ references and accepts a record only when it ends exactly on the slot's last
 byte. The freeblock header's four bytes overwrite the freed cell's payload-size
 and rowid varints, so the payload begins inside the slot; the start offset is
 found by requiring the whole decode to consume the slot, and more than one tiling
-start drops the slot as ambiguous. That is also why a hole record usually carries
-`"rowid": null` — the report says so instead of guessing.
+start drops the slot as ambiguous. A hole record never carries a rowid: the cell
+header the slot may still hold is checked against the same record and is not
+evidence of identity (D19), so the report says `null` instead of guessing.
 
 Sidecars: `core/wal` and `core/journal` parse `-wal` and `-journal` without I/O.
 The analyzer builds the current view (base plus committed WAL frames, resized to
@@ -110,11 +111,15 @@ a history image; classification against the live view decides `deleted` versus
 `superseded`. A torn WAL or journal stops at the first inconsistent frame or
 record and keeps what it validated.
 
-Pass 2 reads pages the freelist owns and nothing references. A freed leaf page
-keeps its header, cell array and cells, so its rows still carry rowids; the table
-is inferred from the schema — a unique serial-type signature of a live row, or a
-unique column count from the `CREATE TABLE` text when the table has no live row —
-and any row whose rowid is still live is dropped before it reaches the report.
+Pass 2 reads pages the freelist owns and nothing references, and pages no table
+reaches at all (orphans). A freed leaf page keeps its header, cell array and cells,
+so its rows carry rowids, but the page carries no table name: the table is inferred
+from the schema and the row is attributed only when exactly one table has its
+column count, otherwise the page is dropped with a diagnostic. The row is then
+classified against that table's live view — an unchanged live rowid is a moved copy
+and is dropped, a live rowid with another payload is `superseded`, and only a rowid
+absent from the live set is `deleted` — never above `medium`, because the table is
+an inference (D19).
 
 ## 4 The one port
 

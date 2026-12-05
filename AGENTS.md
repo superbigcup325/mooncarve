@@ -10,7 +10,9 @@ Read [`docs/ROADMAP.md`](docs/ROADMAP.md) first: it carries the four-sprint plan
 the acceptance criteria and the hard gates. Layer boundaries, contracts and
 per-layer acceptance are in [`docs/architecture.md`](docs/architecture.md).
 Design decisions and the alternatives they rejected are in
-[`docs/decisions.md`](docs/decisions.md).
+[`docs/decisions.md`](docs/decisions.md). What a record left in a freed page slot
+is — deleted row, an update's previous version, or a moved copy — is in
+[`docs/residual-classification.md`](docs/residual-classification.md).
 
 ## Non-negotiables
 
@@ -18,7 +20,13 @@ Design decisions and the alternatives they rejected are in
    Entry points live in `cmd/`; the browser build binds the same core.
 2. **A live row is never reported as deleted.** Carving works on the complement
    of the page's live cell extents and drops any `(table, rowid)` that is still
-   reachable. This is a structural property, asserted in CI.
+   reachable. A residue whose payload equals a live row's payload is dropped as
+   well when the rowid is unknown. What a residue is gets classified against the
+   live view, not against the slot's own bytes: a rowid that survives a b-tree
+   walk is `superseded` when that row is live with another payload and `deleted`
+   only when it is absent; a page-hole record has no identity the page can vouch
+   for, so it is `guessed`/low and never a deletion claim. Asserted by
+   `cmd/verify carve`, which exits non-zero on any identity-aware `live_reread`.
 3. **Two runs, one report.** Sets are sorted before output; the timestamp is one
    field and `--no-timestamp` removes it; CI diffs two runs.
 4. **No C dependency, no libsqlite3.** Linking the real engine hides exactly the

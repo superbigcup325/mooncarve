@@ -6,3 +6,4 @@ target
 .moonagent/
 tests/fixtures/data*/
 web/dist/
+__pycache__/

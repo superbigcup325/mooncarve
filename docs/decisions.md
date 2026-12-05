@@ -107,37 +107,58 @@ failures it cannot produce; exit 1 for everything — a script cannot then tell
 
 ## D11 Two passes, two kinds of evidence
 
-Hole records come only from freeblocks on pages a b-tree still references: the
-live cell extents are known per cell, the complement is exact, and a record must
-tile its freed slot to the byte.
+Hole records come only from freeblocks and the unallocated gap on pages a b-tree
+still references: the live cell extents are known per cell, the complement is
+exact, and a record must tile its freed slot to the byte. A hole record's identity
+cannot come from the slot — the bytes in front of it are checked against that same
+record and are not evidence (D19) — so a page-hole record is reported `guessed` at
+low confidence, and no page-hole record carries a rowid at all: the pass never
+assigns one.
 
 Freed pages are pages the freelist owns and nothing references. A freed leaf page
 keeps its b-tree header, cell pointer array and cells, so its rows still carry
 rowids — this is the pass `sqlite3 .recover` also walks — but the page carries no
-table name. The table is inferred from the schema: a unique serial-type signature
-of a live row when the table still has one, otherwise a unique column count parsed
-from the `CREATE TABLE` text, because the schema in `sqlite_schema` is intact and
-its column count is a fact rather than a guess. Two candidates means the page is
-dropped with a diagnostic.
+table name. Orphan pages — pages no table reaches and the freelist does not own,
+which SQLite has leaked — are carved the same way, because leaving them unread
+would put real deletions in the harness's `fn` column with nothing said about them.
+The two are accounted apart: `freed_pages_scanned`/`freed_records` and
+`orphan_pages_scanned`/`orphan_records`.
+
+The table is inferred from the schema, and the column count is the anchor. It is
+parsed from the `CREATE TABLE` text in `sqlite_schema`, which is intact, and it has
+to be unique: the schema's column count is a fact, and a second table with the same
+count makes the page's owner undecidable. Such a page is dropped whole with an
+`AmbiguousTable` diagnostic, and every row of it goes with the page. When a
+serial-type signature of the page's rows also matches the one candidate, the basis
+records it (`table_inferred_by_signature` rather than
+`table_inferred_by_column_count`), but it does not raise confidence: the signature
+is computed over the tables that still have rows, and the page's own table may be
+the one that has none.
 
 The false positive this pass invites is structural rather than statistical: after
 deletions a page can be freed while holding stale copies of rows that moved
-elsewhere and are still live. Every freed-page row is therefore checked against
-its inferred table's live rowids and dropped on a hit. On the current fixtures
-that guard rejects 357 rows — the re-balancing case the roadmap names — and no
-live row reaches a report.
+elsewhere and are still live. Every freed-page row is therefore classified against
+its inferred table's live view under the same rule as a page hole (D19): a rowid
+still live whose payload is the payload that row holds now is a moved copy, dropped
+and counted in `live_rowid_rejected`; a live rowid whose payload changed is a
+superseded version; a rowid absent from the live set is a deletion. Both of those
+claims stop at `medium`, because the page names the row and not the table. On the
+current delete fixtures that guard carries the re-balancing case the roadmap names,
+and no live row reaches a report.
 
-Measured over all 40 fixtures at 100% precision: in-page 84.6% recall, freed-page
-images 9.1%, whole-table deletes 93.4%, `live_reread = 0` everywhere. The freed-page
-number is low because deleting a third of the rows from a small-page table usually
-empties pages whose surviving rows were relocated: the stale copies are live rows,
-and the guard is supposed to reject them.
+Measured over the 49 delete-only fixtures at 100% precision: in-page 88.1% recall,
+freed-page images 9.1%, whole-table deletes 93.4%, `live_reread = 0` everywhere,
+2 869 moved copies dropped by `live_rowid_rejected`, and 8 orphan pages read for 0
+records. The freed-page number is low because deleting a third of the rows from a
+small-page table usually empties pages whose surviving rows were relocated: the
+stale copies are live rows, and the guard is supposed to reject them.
 
 Rejected: scanning a freed page that is not a leaf table page for record-shaped
-byte runs (pattern matching, D2); attributing a freed page by column count alone
-when two tables share that count (silently mislabels rows); reporting an
-unattributed row under a synthetic table name (a consumer cannot tell it apart
-from a real table).
+byte runs (pattern matching, D2); attributing a freed page when two tables share
+its column count, which silently mislabels rows; letting a serial-type signature
+raise a freed-page claim above `medium`, when the table the page belonged to may be
+the emptied one that contributed no signature; reporting an unattributed row under
+a synthetic table name (a consumer cannot tell it apart from a real table).
 
 ## D12 A WAL frame and a journal record are versions, not pages to scan
 
@@ -297,3 +318,70 @@ finds chains of absurdly short ones), so the repair is not in the carver yet. Th
 `coalesced` fixture exists to hold the number: 0 of 3, with the bytes above as the
 reason.
 
+## D19 No residue carries both a certain table and a certain rowid
+
+What a record in a freed slot is depends on evidence outside the slot. The
+classifier takes a rowid and a payload (`classify_slot_record` over `LiveEvidence`
+in `core/carve/carve.mbt`) and produces three outcomes: a moved copy and a
+moved-copy suspect are dropped and counted; a superseded version (live rowid,
+different payload) and a deleted row (rowid absent from the live set) are reported
+`medium`; a record with no rowid whose payload no live row holds is reported
+`guessed` at low confidence. The table, the basis strings and the worked bytes are
+in [`residual-classification.md`](residual-classification.md).
+
+The rule behind the confidence cap is one sentence: a claim is only as strong as
+the weaker half of its identity. `high` would need a certain table *and* a certain
+rowid, and no residue has both. A page hole has the table — the freeblock is on a
+page the b-tree still references — and not the row. A freed page, an orphan page
+and a WAL or journal image have the row — a b-tree walk read it off an intact
+cell — and not the table, which is an inference over the schema. So a deletion from
+a freed page is `medium` whatever the inference was, a superseded version is
+`medium`, and a page hole has no rowid and is `low`. The report therefore has no
+`high` record at all: `classify_slot_record` cannot produce one.
+
+The rowid that counts as evidence comes from a b-tree walk. The bytes in front of a
+page-hole record are often still the freed cell's own
+`varint payload_size, varint rowid` header, and reading them recovers a rowid often
+enough to be tempting. They are refused, because the only check available against
+them is self-referential: the payload size such a header states is compared with
+the record length implied by the *same* record's serial types, so any debris of the
+right width that holds the right size passes, and no byte in the page says which
+cell the header belonged to. Flip the rowid byte of one such header (`0x15` →
+`0x16`, rowid 21 into 22) and the payload size still matches the record behind it;
+with that header accepted, the residue of deleted row 21 was reported as the
+previous version of live row 22 — a live row's identity on another row's bytes,
+invisible to the payload-based gate because the payload still matched the deleted
+truth row. A wrong identity is worse than none, because the live view is read with
+it, so it decides delete versus superseded for the wrong row.
+
+That is why every record the update corpus recovers is `guessed`/low: on the
+4096-byte image all 35 begin exactly four bytes behind a freeblock header that ate
+the cell's own header, and on the 512-byte image the old payload is not in the file
+at all.
+The 1024-byte repro is the case where the headers are still readable in the gap —
+they read rowids 87, 240 and 300 in front of three records — and the report still
+says `guessed`/low, because those bytes are exactly the class the rule refuses.
+Before the classifier that same file produced seven `high`/`deleted` records in a
+file where nothing had been deleted; now it produces three `low`/`guessed`, drops
+the two moved copies of live rows 26 and 50 through `live_payload_rejected` (0 → 2)
+and rejects one ambiguous slot.
+
+The cost is on record too: against the run from before the rule, it took three
+recovered records off the `bulk` fixtures — two shifted parses on the 4096-byte
+image that scored as rows and one true deletion on the 64 KiB image, whose one
+rejected slot admits six start offsets — so that fixture now recovers 0 of its 161
+deleted rows, and `coalesced` stays at 0 of 3 (D18). What it buys is a label that
+means what the bytes support: no record on this corpus claims a rowid it cannot
+show, and none claims a table it cannot name.
+
+Rejected: trusting the slot's own bytes — a slot is self-consistent under shifted
+parses (D3), and the records at `4:74` and `6:354` are byte-identical to live rows
+26 and 50, so a bytes-only reading calls two live rows deleted; accepting the
+header in front of the first record when its payload size matches the record's own
+serial types — that check is self-referential, and the one-byte experiment above is
+what it cost; keeping `high` confidence for rowid-lost residue — that was the
+measured defect, seven high-confidence deletion claims in a file where nothing was
+deleted; accepting one of several tilings at the earliest offset — the earliest
+start is a parse preference and nothing more, and on page 15 of the same fixture it
+would keep the 62+119 reading while hiding that 119 alone also reaches the slot
+boundary. That slot is rejected whole and diagnosed (`AmbiguousSlot`) instead.

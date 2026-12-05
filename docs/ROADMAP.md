@@ -76,9 +76,11 @@ the decoders stay in scope.
   instead of aborts
 - `core/carve`: complement-first reconstruction, exact-tiling acceptance,
   `(table, rowid)` exclusion, dedupe, tier, confidence and state with `basis`
-- delete fixtures with hand-labelled ground truth
+- delete and update fixtures with hand-labelled ground truth: `deleted_rows` for
+  a delete workload, `superseded_rows` for an update that leaves the previous
+  version of a live row in a hole
 - `cmd/verify freelist` and `cmd/verify carve`: tp/fp/fn, precision, recall and
-  the denominator printed as a table
+  the denominator printed as a table, for both workloads
 
 **Prerequisites** — S1 green; `live_rowids` and `live_cell_extents` exported.
 
@@ -93,7 +95,7 @@ moon run cmd/verify -- carve    tests/fixtures/data/deleted
 | Check | Pass |
 |---|---|
 | `freelist` | agrees with `page_count`, `freelist_count`, `PRAGMA integrity_check` |
-| `carve` | prints precision and recall with denominators, `live_reread = 0` |
+| `carve` | prints precision and recall with denominators (`deleted + superseded`), `live_reread = 0` |
 | Gate A | the two numbers exist and are quotable without reading code |
 
 **Landed 2026-12-03 (MVP).** `core/freelist` walks the chain and is checked
@@ -103,24 +105,31 @@ freed leaf pages attributed through the schema with a live-rowid guard;
 `core/report` renders deterministic JSON and a self-contained HTML page with
 SHA-256; `cmd/mooncarve report` is the native entry.
 
-Measured on 49 delete fixtures (`gen.py`, seed 20261202), independently
-recomputed from the report JSON:
+Measured on 49 delete-only fixtures (`gen.py`, seed 20261202), independently
+recomputed from the report JSON. Delete-only is a scope, not a formality: these
+files have `deleted_rows` and an empty `superseded_rows`, so the precision column
+below says nothing about an update's old version — the update workload is
+measured separately, further down.
 
 | Scenario | Deleted | Recovered | Precision | Recall | live_reread |
 |---|---|---|---|---|---|
 | `in_page` (26 fixtures, `freelist_count = 0`) | 4104 | 3617 | 100% | 88.1% | 0 |
-| `bulk` (3 fixtures, a contiguous id range) | 483 | 289 | 100% | 59.8% | 0 |
+| `bulk` (3 fixtures, a contiguous id range) | 483 | 283 | 100% | 58.5% | 0 |
 | `freed_pages` (10 fixtures, deletes emptied pages) | 2592 | 238 | 100% | 9.1% | 0 |
 | `freelist` (4 fixtures, table emptied) | 4424 | 4134 | 100% | 93.4% | 0 |
 | `coalesced` (1 fixture, several freed cells in one block) | 3 | 0 | — | 0% | 0 |
+| `wal` (the delete committed into a `-wal`) | 1107 | 1107 | 100% | 100% | 0 |
+| `journal` (rollback journal, `DELETE` mode) | 738 | 738 | 100% | 100% | 0 |
+| total (49 fixtures) | 13451 | 10117 | 100% | 75.2% | 0 |
 
 The scenario label comes from the file after the delete, not from the intent of
 the test: on 512-byte pages a third of the rows can empty whole leaf pages, and
 those rows sit in the freelist rather than in a hole. `freed_pages` stays low for
 a structural reason: a page that is freed while holding rows that moved elsewhere
-holds stale copies of live rows, and the live-rowid guard drops them (357 drops on
-these fixtures). `freelist` is the case where the whole table was deleted, so no
-surviving row can shadow the stale copies, and recall is 93.4%.
+holds stale copies of live rows, and the freed-page pass drops them as moved
+copies, counted in `live_rowid_rejected`. `freelist` is the case where the whole
+table was deleted, so no surviving row can shadow the stale copies, and recall is
+93.4%.
 
 `bulk` is the shape a mass delete leaves: a contiguous id range frees whole leaf
 pages, so most of those rows are in the freelist rather than in a hole, and the
@@ -128,6 +137,106 @@ scenario scores like `freed_pages` does. `coalesced` is measured at zero and kep
 in the table rather than dropped: one freeblock holding several freed cells loses
 the leading byte of the first record header, and the carver does not yet rebuild
 it (D18).
+
+The numbers above are the post-classifier run of `cmd/verify carve` on the
+regenerated corpus. The classifier can only remove records, never add them: it
+drops moved copies, refuses a rowid-less record whose payload a live row holds, and
+rejects ambiguous slots. The table is unchanged by labelling except where the
+whole-slot rule bites: against the run from before the rule, it costs three records
+on the `bulk` fixtures — two shifted parses on the 4096-byte image that used to
+score, and one true deletion on the 64 KiB image, whose one rejected slot admits six
+start offsets. That fixture now recovers 0 of its 161 deleted rows, and `bulk`
+precision is 100% rather than 99.3%.
+
+The state split is a medium/low split. Recovered records: 6 302 `deleted`/medium and
+3 815 `guessed`/low, no `high`. The 6 302 are the 4 134 `freelist` rows, 283
+`bulk`, 40 `freed_pages`, 1 107 `wal` and 738 `journal`: a freed page, an orphan
+page or a history image gives the row a rowid the b-tree walk can vouch for, but the
+table stays an inference, so the claim stops at `medium` (D11). The 3 815 are
+page-hole records whose slot cannot vouch for a rowid (3 617 `in_page`, 198
+`freed_pages`), reported `guessed`/low (D19). No residue carries both a certain
+table and a certain rowid, so nothing in the delete corpus is `high` — and nothing
+in any other corpus either: across the 61 fixtures the report holds 10 780 records,
+6 339 `medium` and 4 441 `low`. Labelling a record does not change precision or
+recall; it changes what the confidence label claims, and the label now says what the
+bytes support.
+
+The same run accounts for orphan pages: 8 pages that no table reaches and the
+freelist does not own were read as leaf table pages, and their rows fit no table by
+column count, so each was dropped with an `AmbiguousTable` diagnostic
+(`orphan_pages_scanned = 8`, `orphan_records = 0`). They are counted rather than
+skipped because a leaked page is residue like any other, and leaving it out would
+put its rows in the `fn` column with nothing said about them.
+
+### Update corpus
+
+An update workload is not a delete workload with other numbers. The row is still
+live, so nothing in the hole it left may be reported as `deleted`: a residue
+record is scored against `superseded_rows` (the version each rewritten row left
+behind), and recall's denominator is `deleted + superseded`. `cmd/verify carve`
+prints those columns.
+
+Six fixtures from `gen.py` (`<out>/updated`), same seed, both members of each
+pair derived from the same base image and the same rowid set
+(`rowid % 3 = 0`, 367 rows of `samples`). `residue_present` counts the rewritten
+rows whose previous payload the image still physically contains, so the two
+recall columns have different denominators:
+
+| Scenario | Superseded truth | Residue present | Recovered | Precision | Recall (of truth) | Recall present (of residue present) | live_reread | superseded_found |
+|---|---|---|---|---|---|---|---|---|
+| `updated` (3 fixtures, nothing deleted) | 1 101 superseded | 116 | 102 | 100% | 9.2% | 87.9% | 0 | 102 |
+| `deleted_counterpart` (3 fixtures, same bytes, `DELETE`) | 1 101 deleted | — | 525 | 100% | 47.6% | — | 0 | — |
+| total | 2 202 | 116 | 627 | 100% | 28.4% | 87.9% | 0 | 102 |
+
+Every recovered record on an update image is an exact pre-update payload: no
+false positive, no live row read back, and no record labelled `deleted` in a file
+where nothing was deleted. That is the claim the delete-only table could not make.
+
+The 9.2% is not a measure of what the carver did with the bytes that exist. Most
+previous versions are no longer in the file at all: scanning each image for each
+old row's unique data blob finds 0 of 367 in the 512-byte image, 38 of 367 in the
+4096-byte image and 78 of 367 in the 64 KiB image — 116 of the 1 101 rewritten
+rows. The residue was overwritten: the old payload no longer occurs anywhere in
+the image. No tool can recover bytes that are not there, and the carver's zero on
+the 512-byte image is the correct answer, not a slot the scan refused to read.
+Against the 116 residues the images still hold, the carver recovers 102 — 87.9%,
+made of 35 of 38 on 4096-byte pages and 67 of 78 on 64 KiB pages.
+`residue_present` is an image-scan bound: it searches the main database file for
+the old blob, so it can count residue a slot scan still cannot read (a coalesced
+block, a blob inside a moved cell), but it never understates what is recoverable.
+Raising the old 9.2% is not a tuning target; the denominator that matches the file
+is 116.
+
+State split: all 102 update-corpus records are `guessed`/low — the slot cannot
+vouch for a rowid, so there is nothing to identify them with (D19). On the 4096-byte
+image the measured cause is that every one of its 35 records begins exactly four
+bytes behind a freeblock header (`00 00 00 ff`), which ate the cell's own header;
+on the 512-byte image the old payload is not in the file at all. The 1024-byte repro
+is the case where the headers are still readable in the gap: they read rowids 87,
+240 and 300 in front of three records, and those three are also `guessed`/low,
+because those bytes are exactly the class the rule refuses
+([`residual-classification.md`](residual-classification.md)). The
+`deleted_counterpart` reports 6 `deleted`/medium and 519 `guessed`/low.
+
+### Adversarial fixtures
+
+Six fixtures target the rules' refusals (`<out>/edge`):
+
+| Fixture | What it builds | Result |
+|---|---|---|
+| `dupes` | 7 live rows share one byte-identical payload; 7 rows deleted, 2 of them unique | the 2 unique deletions recovered at 100% precision; the other 5 are dropped by the payload guard (`live_payload_rejected = 5`) |
+| `reuse` | rowid 219 deleted, then reinserted with a new payload | 1 of 1 superseded payload recovered, no `deleted` claim, `live_reread = 0`; the cell header was overwritten, so the record is `guessed`/low |
+| `twotables` | `t1` and `t2` with the same column count and serial-type signature; a freed page whose rows fit both | 2 of 9 deleted rows recovered; the 3 rows on the freed page are dropped with an `AmbiguousTable` diagnostic ("2 by signature, 2 by column count") rather than attributed to either table |
+| `freed_dupes` | every row carries the same payload; a contiguous delete frees whole pages while the table keeps live rows | 10 of 16 deleted rows recovered at 100% precision, all `deleted`/medium, `live_reread = 0`: the rowids are dead, so a shared payload is not a reread |
+| `copy_then_drop` | one table's rows copied into another at new rowids, then the source dropped | 21 of 24 at 87.5%, all `deleted`/medium under the surviving table; the dropped table's pages fit it by column count, and the basis says the attribution is inferred (`table_inferred_by_column_count`) |
+| `emptied_same_shape` | two tables that hold byte-identical rows at identical rowids; both emptied | 0 of 24: every freed page fits both tables by column count and is dropped as ambiguous |
+
+Totals: 80 deleted rows and one superseded payload in truth, 36 recovered, 100%
+precision, 44.4% recall, `live_reread = 0`. `dupes` buys its precision with five
+refusals, `emptied_same_shape` recovers nothing, and `copy_then_drop` reports a
+dropped table's rows under the surviving one on purpose: two tables of one shape are
+not distinguishable from a page's bytes, so the report names the table it can and
+the basis says the attribution is inferred.
 
 **Risk** — exact tiling rejects more than expected and recall looks bad.
 Response: publish the number. Relaxing the rule is a correctness regression
@@ -218,8 +327,12 @@ output: there is no headless browser harness, and inventing one is not in scope.
   numbers with denominators. No numbers means the harness is not built, and
   adding features before that is a regression in priority.
 - **Gate B, end of S2 on the main image and end of S3 with overlays.** Zero live
-  rows re-reported as deleted across the corpus. If it fails, feature work stops
-  and the carving acceptance rule is revisited.
+  rows re-reported as deleted across the corpus. The harness measures it
+  identity-aware: a record is a live reread when its own rowid still holds that
+  payload, or — with no rowid — when its payload is one a live row holds. A record
+  whose rowid is dead but whose payload a live row shares is a deletion of another
+  row, not a reread. `cmd/verify carve` exits non-zero when the count is not zero.
+  If it fails, feature work stops and the carving acceptance rule is revisited.
 
 ## Validation layers
 
@@ -249,7 +362,7 @@ Order when a sprint actually slips:
 The page → record → b-tree → freelist → carving → report → CLI chain is not cut.
 There is no project without carving and the zero-live-re-read rule.
 
-## Status, 2026-12-03 (S1–S4 landed)
+## Status, 2026-12-06 (S1–S4 landed; classifier revised 12-06)
 
 | Area | State |
 |---|---|
@@ -262,13 +375,13 @@ There is no project without carving and the zero-live-re-read rule.
 | `core/freelist`: trunk/leaf walk, header cross-check, diagnostics | delivered |
 | `core/wal`: header and frame parsing, running checksums, commit boundaries | delivered |
 | `core/journal`: header, records, checksums, torn-journal tolerance | delivered |
-| `core/carve`: in-page freeblocks, tail-aligned exact tiling, dedupe, tier/confidence/state with `basis` | delivered |
+| `core/carve`: freeblocks and gap chains, rowid-less page holes, freed-page and orphan-page classification against the live view, ambiguous-slot and ambiguous-table rejection, medium confidence cap, tier/state with `basis` | delivered |
 | `core/report`: deterministic JSON, SHA-256, RFC 3339 from millis | delivered |
 | `core/` root package: `Source` port, `analyze` | delivered |
 | `cmd/mooncarve report`: JSON or `--html`, stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
 | `cmd/verify`: `decode`, `freelist`, `wal`, `journal`, `carve`, `fuzz` | delivered |
-| `tests/fixtures/gen.py`: 37 databases, 2 corrupt, 1 truncated, 49 delete images with ground truth | delivered (output not committed) |
-| freed-page carving (schema-attributed, live-rowid guarded) | delivered |
+| `tests/fixtures/gen.py`: database matrix, 2 corrupt and 1 truncated files, 49 delete images, 6 update images, 6 adversarial edge fixtures, all with ground truth | delivered (output not committed) |
+| freed-page carving (schema-attributed, classified against the live view) | delivered |
 | in-page carving of both freeblocks and the unallocated gap | delivered |
 | robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
 | truncated files tolerated (clamped to physical pages) with a diagnostic | delivered |
@@ -276,14 +389,25 @@ There is no project without carving and the zero-live-re-read rule.
 | fragments (inline prefix of a cut record), index pages | fragments delivered; index pages not read |
 | browser entry (`web/`) | delivered |
 
-Measured at landing: 37 tests green on wasm, wasm-gc, js and native; 49 delete
-fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256 matches
-`hashlib` on every fixture; core line coverage reported by `moon coverage`.
+Measured at landing (2026-12-03): 37 tests green on wasm, wasm-gc, js and native;
+49 delete fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256
+matches `hashlib` on every fixture; core line coverage reported by `moon coverage`.
+Re-measured 2026-12-06: `moon check --deny-warn` and 38 tests green on every
+target; `live_reread = 0` on the delete, update and edge corpora; two report runs
+byte-identical. Every recovered record that carries a rowid (6 339 of 10 780) was
+checked against the truth that owns its rowid and payload, and none disagreed.
 
-Known gaps: hole records usually carry no rowid (the freeblock header overwrites
-the cell header) unless another pass recovers the same row; a coalesced block is
-read as a chain, but the cell that was freed first also loses the leading byte of
-its record header and stays unread (D18); `WITHOUT ROWID` tables are diagnosed, not read; freed pages whose rows
-fit two tables are dropped rather than attributed; `freelist` and `freed_pages`
-scenarios still lose rows SQLite relocated into live pages; `WITHOUT ROWID` tables
-and `ALTER TABLE` default backfill are not compared.
+Known gaps: a page hole has no identity the page can vouch for, so a hole record is
+`guessed` at low confidence even when its old cell header is still readable in the
+gap — the bytes in front of a record are self-checked against that same record and
+are not evidence (D19); a coalesced block is read as a chain, but the cell that was
+freed first also loses the leading byte of its record header and stays unread
+(D18); `WITHOUT ROWID` tables are diagnosed, not read; freed pages whose rows fit
+two tables are dropped rather than attributed, and a dropped table of the same shape
+as the surviving one is reported under the survivor at `medium` with the basis
+saying the attribution is inferred; `freelist` and `freed_pages` scenarios still
+lose rows SQLite relocated into live pages; update recall over every rewritten row
+is 9.2%, and 87.9% over the 116 old payloads that survive in the image, since the
+residue measure is an image scan (a slot scan can still fail on residue the file
+holds); and `WITHOUT ROWID` tables and `ALTER TABLE` default backfill are not
+compared.
