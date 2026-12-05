@@ -33,9 +33,13 @@ test "html escapes user text and stays script-free" {
       freed_records: 0,
       live_rowid_rejected: 0,
       ambiguous_slots: 0,
+      live_copy_rejected: 0,
+      live_payload_rejected: 0,
       history_pages_scanned: 0,
       history_records: 0,
       superseded_records: 0,
+      orphan_pages_scanned: 0,
+      orphan_records: 0,
     },
     overlay: {
       wal_frames: 0,

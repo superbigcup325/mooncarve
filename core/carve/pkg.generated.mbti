@@ -28,7 +28,8 @@ pub(all) enum CarveIssue {
   ColumnMismatch(Int32, Int32, Int32)
   OutsideLiveExtents(Int32, Int32, Int32)
   AmbiguousSlot(Int32, Int32, Int32)
-  AmbiguousTable(Int32, Int32)
+  AmbiguousTable(Int32, Int32, Int32)
+  OrphanPageSkipped(Int32)
   FreedPageSkipped(Int32)
   LiveRowidRejected(Int32, String, Int64)
 }
@@ -52,9 +53,13 @@ pub(all) struct CarveStats {
   mut freed_records : Int32
   mut live_rowid_rejected : Int32
   mut ambiguous_slots : Int32
+  mut live_copy_rejected : Int32
+  mut live_payload_rejected : Int32
   mut history_pages_scanned : Int32
   mut history_records : Int32
   mut superseded_records : Int32
+  mut orphan_pages_scanned : Int32
+  mut orphan_records : Int32
 }
 
 pub(all) struct CarvedRecord {

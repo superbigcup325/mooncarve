@@ -8,8 +8,10 @@
 /// keeps its old b-tree header, cell pointer array and cells, so its rows still
 /// carry rowids; what it does not carry is a table name. The table is inferred
 /// from the column count and the serial-type signature of the table's live rows,
-/// and only when exactly one table matches. Any row whose rowid is still live is
-/// dropped — that is the re-balancing false positive, rejected structurally.
+/// and only when exactly one table matches. A row is then classified against that
+/// table's live view: an unchanged live rowid is a moved copy and is dropped,
+/// a live rowid with a different payload is a superseded version, and only a
+/// rowid absent from the live set can be reported as deleted.
 
 ///|
 #derive(Eq, @debug.Debug)
@@ -77,8 +79,12 @@ pub(all) enum CarveIssue {
   OutsideLiveExtents(Int32, Int32, Int32)
   /// More than one start offset tiles the slot exactly: page, block offset, count.
   AmbiguousSlot(Int32, Int32, Int32)
-  /// A freed page whose rows fit no single table: page, candidate table count.
-  AmbiguousTable(Int32, Int32)
+  /// A freed page whose rows fit no single table: page, candidates by signature,
+  /// candidates by column count.
+  AmbiguousTable(Int32, Int32, Int32)
+  /// An orphan page (no table reaches it, the freelist does not own it) held no
+  /// rowid-bearing cells this build can read.
+  OrphanPageSkipped(Int32)
   /// A freed page held no rowid-bearing cells this build can read.
   FreedPageSkipped(Int32)
   /// A freed-page row whose rowid is still live somewhere: page, table, rowid.
@@ -96,9 +102,19 @@ pub(all) struct CarveStats {
   mut freed_records : Int32
   mut live_rowid_rejected : Int32
   mut ambiguous_slots : Int32
+  /// Page-hole records dropped because their payload is the current payload of a
+  /// live row: a moved copy, not a deletion.
+  mut live_copy_rejected : Int32
+  /// Rowid-less page-hole records dropped because their payload matches a live
+  /// row of the table: a moved-copy suspect, not a deletion.
+  mut live_payload_rejected : Int32
   mut history_pages_scanned : Int32
   mut history_records : Int32
   mut superseded_records : Int32
+  /// Orphan pages (no table reaches them, the freelist does not own them) that
+  /// parsed as leaf table pages and were carved, and the rows that came out.
+  mut orphan_pages_scanned : Int32
+  mut orphan_records : Int32
 }
 
 ///|
@@ -261,6 +277,91 @@ priv struct TableWork {
   column_count : Int32?
   /// Serial-type shape of a live row; the anchor for freed-page attribution.
   signature : String?
+}
+
+///|
+/// What the current view of one table says about a page-hole candidate: which
+/// rowids are still live, the payload each live rowid holds now, and every
+/// payload a live row of this table holds. Carving is complement-first, but the
+/// complement is not the same as "deleted" — a row that moved keeps a stale copy
+/// in the hole it used to occupy.
+priv struct LiveEvidence {
+  rowids : Set[Int64]
+  payloads : Map[Int64, String]
+  payload_set : Set[String]
+}
+
+///|
+fn live_evidence(work : TableWork) -> LiveEvidence {
+  let rowids = @btree.live_rowids(work.walk)
+  let payloads : Map[Int64, String] = Map([])
+  let payload_set : Set[String] = Set([])
+  for row in work.walk.rows {
+    let payload = column_key(row.record.values)
+    payloads.set(row.rowid, payload)
+    payload_set.insert(payload)
+  }
+  { rowids, payloads, payload_set, }
+}
+
+///|
+/// What a page-hole record is, given the table's live evidence.
+priv enum SlotVerdict {
+  /// Live rowid, same payload as now: a moved copy of a row that is still here.
+  LiveCopy
+  /// No rowid, but the payload is one a live row holds: moved-copy suspect.
+  LivePayload
+  /// Reportable, with the confidence, state and basis the evidence supports.
+  Report(Confidence, RecordState, String)
+}
+
+///|
+/// Classify one record carved out of a freed slot. The live set decides what can
+/// be claimed: bytes alone cannot tell a moved copy from a deletion, so only a
+/// rowid absent from the live view is called `deleted` at High confidence.
+fn classify_slot_record(
+  live : LiveEvidence,
+  rowid : Int64?,
+  columns : Array[@record.Value],
+) -> SlotVerdict {
+  let payload = column_key(columns)
+  match rowid {
+    Some(id) =>
+      if live.rowids.contains(id) {
+        let unchanged = match live.payloads.get(id) {
+          Some(current) => current == payload
+          None => false
+        }
+        if unchanged {
+          LiveCopy
+        } else {
+          Report(
+            Medium,
+            Superseded,
+            "rowid_live,payload_changed,reuse_undecidable,inside_freeblock",
+          )
+        }
+      } else {
+        // Medium, never High: the rowid is certain (a b-tree walk read it) but the
+        // table is inferred, and a dropped table of the same shape is
+        // indistinguishable from the surviving one (D19).
+        Report(
+          Medium,
+          Deleted,
+          "exact_tiling,column_count,schema_match,inside_freeblock,rowid_absent_from_live",
+        )
+      }
+    None =>
+      if live.payload_set.contains(payload) {
+        LivePayload
+      } else {
+        Report(
+          Low,
+          Guessed,
+          "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock",
+        )
+      }
+  }
 }
 
 ///|
@@ -459,10 +560,10 @@ fn overlaps(
 }
 
 ///|
-/// A tiling of one freed slot: records plus the rowid each later record carried
-/// when its cell header survived.
+/// A tiling of one freed slot: the records and where each starts. No rowid: a slot
+/// cannot vouch for one (see the comment above `slot_paths`).
 priv struct Tiling {
-  records : Array[(Int32, @record.Record, Int64?)]
+  records : Array[(Int32, @record.Record)]
 }
 
 ///|
@@ -485,16 +586,19 @@ fn slot_lengths(
 }
 
 ///|
-/// A surviving cell header at absolute offset `p`: payload size, rowid, and the
-/// claim that a record of exactly that size starts right after it. Only a header
-/// whose claim checks out is returned, which is what makes the rowid trustworthy.
+/// The width of a surviving cell header at absolute offset `p`, for the reachability
+/// walk: the header states a payload size that has to equal the record that starts
+/// right after it. Only a width whose claim checks out is returned. The rowid the
+/// same header encodes is deliberately not returned: it is checked against the same
+/// record that supplied its size, which makes the check self-referential, and a
+/// slot's bytes are not evidence of identity (D19).
 fn verified_header(
   bytes : BytesView,
   p : Int32,
   slot_start : Int32,
   slot_end : Int32,
   lengths : Array[Int32],
-) -> (Int32, Int64)? {
+) -> Int32? {
   if p + 3 > slot_end {
     return None
   }
@@ -505,7 +609,7 @@ fn verified_header(
   if size < 0L || size > 2147483647L || size_width >= header.length() {
     return None
   }
-  let (rowid, rowid_width) = @record.decode_sqlite_varint(
+  let (_rowid, rowid_width) = @record.decode_sqlite_varint(
     header[size_width:],
     0,
   ) catch {
@@ -520,11 +624,31 @@ fn verified_header(
     return None
   }
   if lengths[next] == size.to_int() {
-    Some((gap, rowid))
+    Some(gap)
   } else {
     None
   }
 }
+
+///|
+/// A page-hole record has no identity the page can vouch for.
+///
+/// The bytes in front of it are often still the freed cell's own
+/// `varint payload_size, varint rowid` header, and reading them recovers a rowid
+/// often enough to be tempting. They are refused here: the payload size in such a
+/// header is checked against the length implied by the *same* record's serial
+/// types, which is self-referential, so any debris of the right width that holds
+/// the right size passes. A review turned one byte of a page's unused slack into
+/// a rowid that belongs to a live row, and the residue of a deleted row was then
+/// reported as that live row's previous version
+/// (`.internal/review/reports/reviewer-code.md`). A wrong identity is worse than
+/// none: the live view is read with it, so it decides delete versus superseded for
+/// the wrong row.
+///
+/// Rowids that *are* evidence come from a b-tree walk — the page's cell pointer
+/// array names each cell and the walk validates its header — which is how a freed
+/// page and a WAL or journal image keep theirs. A page hole says only that these
+/// bytes were a record; `guessed` at low confidence is the claim that matches it.
 
 ///|
 /// Reachability inside one slot. `gap[i]` is how many bytes follow the record that
@@ -534,7 +658,6 @@ fn verified_header(
 priv struct SlotPaths {
   reach : Array[Bool]
   gap : Array[Int32]
-  rowid : Array[Int64?]
 }
 
 ///|
@@ -547,7 +670,6 @@ fn slot_paths(
   let lengths = slot_lengths(bytes, slot_start, slot_end)
   let reach : Array[Bool] = Array::make(n + 1, false)
   let gap : Array[Int32] = Array::make(n + 1, 0)
-  let rowids : Array[Int64?] = Array::make(n + 1, None)
   reach[n] = true
   let mut i = n - 1
   while i >= 0 {
@@ -566,12 +688,11 @@ fn slot_paths(
             slot_end,
             lengths,
           ) {
-          Some((header_len, rowid)) => {
+          Some(header_len) => {
             let at = i + step + header_len
             if at < n && reach[at] {
               reach[i] = true
               gap[i] = header_len
-              rowids[i] = Some(rowid)
               done = true
             }
           }
@@ -589,7 +710,7 @@ fn slot_paths(
     }
     i -= 1
   }
-  { reach, gap, rowid: rowids, }
+  { reach, gap, }
 }
 
 ///|
@@ -605,9 +726,8 @@ fn build_tiling(
   encoding : @page.TextEncoding,
   column_count : Int32,
 ) -> Tiling? {
-  let records : Array[(Int32, @record.Record, Int64?)] = []
+  let records : Array[(Int32, @record.Record)] = []
   let mut at = start
-  let mut claimed : Int64? = None
   while at < slot_end - slot_start {
     let length = match @record.record_length(bytes[slot_start + at:slot_end]) {
       Some(length) => length
@@ -625,9 +745,11 @@ fn build_tiling(
     if record.values.length() != column_count {
       return None
     }
-    records.push((slot_start + at, record, claimed))
+    // No rowid: the gap between two records can hold a cell header, but its size
+    // check is self-referential and a slot cannot vouch for an identity (D19). The
+    // row is reported as `guessed`/low and classified by payload instead.
+    records.push((slot_start + at, record))
     let next = at + length + paths.gap[at]
-    claimed = paths.rowid[at]
     if next <= at {
       return None
     }
@@ -685,6 +807,7 @@ fn carve_slot(
   encoding : @page.TextEncoding,
   column_count : Int32,
   table : String,
+  live : LiveEvidence,
   result : CarveResult,
   seen : Seen,
 ) -> Unit {
@@ -704,47 +827,50 @@ fn carve_slot(
     result.stats.blocks_rejected += 1
     return
   }
-  // More than one tiling means several starts reach the slot end. The earliest is
-  // taken — the freeblock header replaced the first freed cell's own header, so a
-  // later start is a parse shifted into a record — and the count is kept so a
-  // reader can see how often the page was ambiguous.
+  // Several starts reaching the slot end means the bytes admit more than one
+  // self-consistent parse. Nothing in the slot says which one is the freed cell
+  // run, so the slot is rejected whole rather than downgraded to the earliest
+  // offset (D3): a shifted parse is a phantom row, not weaker evidence.
   if tilings.length() > 1 {
     result.stats.ambiguous_slots += 1
+    result.stats.blocks_rejected += 1
+    result.diagnostics.push(
+      AmbiguousSlot(page_id, slot_start, tilings.length()),
+    )
+    return
   }
   result.stats.blocks_accepted += 1
   let tiling = tilings[0]
   for offset_record in tiling.records {
-    let (offset, record, recovered_rowid) = offset_record
-    let len = slot_end - offset
-    let provenance : Provenance = { page: page_id, offset, len, }
-    if merge_seen(
-        seen,
-        result,
-        table,
-        recovered_rowid,
-        record.values,
-        provenance,
-      ) {
-      continue
+    let (offset, record) = offset_record
+    match classify_slot_record(live, None, record.values) {
+      LiveCopy => {
+        result.stats.live_copy_rejected += 1
+        continue
+      }
+      LivePayload => {
+        result.stats.live_payload_rejected += 1
+        continue
+      }
+      Report(confidence, state, basis) => {
+        let len = slot_end - offset
+        let provenance : Provenance = { page: page_id, offset, len, }
+        if merge_seen(seen, result, table, None, record.values, provenance) {
+          continue
+        }
+        result.records.push({
+          table,
+          rowid: None,
+          tier: Full,
+          confidence,
+          state,
+          basis,
+          provenance: [provenance],
+          columns: record.values,
+        })
+        remember_seen(seen, result, table, None, record.values, provenance)
+      }
     }
-    result.records.push({
-      table,
-      rowid: recovered_rowid,
-      tier: Full,
-      confidence: High,
-      state: Deleted,
-      basis: "exact_tiling,column_count,schema_match,inside_freeblock",
-      provenance: [provenance],
-      columns: record.values,
-    })
-    remember_seen(
-      seen,
-      result,
-      table,
-      recovered_rowid,
-      record.values,
-      provenance,
-    )
   }
 }
 
@@ -763,6 +889,7 @@ fn carve_page_holes(
   }
   pages.sort()
   let encoding = database.header.encoding
+  let live = live_evidence(work)
   for id in pages {
     let page = database.page(id.to_int64()) catch {
       error => {
@@ -814,6 +941,7 @@ fn carve_page_holes(
         encoding,
         column_count,
         work.name,
+        live,
         result,
         seen,
       )
@@ -831,6 +959,7 @@ fn carve_page_holes(
         encoding,
         column_count,
         work.name,
+        live,
         result,
         seen,
       )
@@ -839,45 +968,190 @@ fn carve_page_holes(
 }
 
 ///|
-/// Which table a freed page's row belongs to. A unique serial-type signature is
-/// a real anchor; a unique column count is weaker, and the basis string says
-/// which one was used. Anything ambiguous is dropped rather than guessed.
+/// Which table a freed page's row belongs to. The column count is the anchor and
+/// it has to be unique: an emptied table has no live row to give it a signature,
+/// so a serial-type match computed over the remaining tables says nothing about
+/// whether the page belonged to that emptied table. When exactly one table has
+/// the row's column count, a signature match on that table is a second, stronger
+/// anchor and the caller may claim High confidence; anything else is dropped
+/// (D11). Returns the table, whether the attribution is strong, and the two
+/// candidate counts for the diagnostic.
 fn infer_table(
   work : Array[TableWork],
   values : Array[@record.Value],
-) -> (TableWork?, Bool) {
+) -> (TableWork?, Bool, Int32, Int32) {
   let signature = signature_of(values)
   let count = values.length()
-  let by_shape : Array[TableWork] = []
   let by_count : Array[TableWork] = []
+  let mut by_shape = 0
+  let mut shape_matched = false
   for table in work {
     match table.column_count {
       Some(columns) =>
         if columns == count {
           by_count.push(table)
           match table.signature {
-            Some(shape) => if shape == signature { by_shape.push(table) }
+            Some(shape) =>
+              if shape == signature {
+                by_shape += 1
+                shape_matched = true
+              }
             None => ()
           }
         }
       None => ()
     }
   }
-  if by_shape.length() == 1 {
-    return (Some(by_shape[0]), true)
+  if by_count.length() != 1 {
+    return (None, false, by_shape, by_count.length())
   }
-  if by_count.length() == 1 {
-    return (Some(by_count[0]), false)
-  }
-  (None, false)
+  (Some(by_count[0]), shape_matched, by_shape, 1)
 }
 
 ///|
-/// Pass 2: carve pages the freelist owns and nothing references.
+/// Carve one page that nothing references any more: a page the freelist owns, or
+/// an orphan page (a page no table reaches and the freelist does not list — a
+/// leaked page, which is still evidence). Its rows keep their rowids because the
+/// cell pointer array and the cells survive, so the same live-evidence rule as a
+/// page hole decides what each one is: an unchanged live rowid is a moved copy, a
+/// live rowid with a different payload is a superseded version, and only a rowid
+/// absent from the live set is reported as deleted.
+fn carve_freed_like_page(
+  database : @page.Database,
+  work : Array[TableWork],
+  id : Int32,
+  source : String,
+  evidence : Map[String, LiveEvidence],
+  result : CarveResult,
+  seen : Seen,
+) -> Unit {
+  let page = database.page(id.to_int64()) catch { _ => return }
+  let layout = @page.btree_layout(page) catch { _ => return }
+  if layout.kind != @page.LeafTable {
+    return
+  }
+  let walk = @btree.walk_table(database, id.to_int64())
+  if walk.rows.is_empty() {
+    if source == "orphan_page" {
+      result.diagnostics.push(OrphanPageSkipped(id))
+    } else {
+      result.diagnostics.push(FreedPageSkipped(id))
+    }
+    return
+  }
+  if source == "orphan_page" {
+    result.stats.orphan_pages_scanned += 1
+  } else {
+    result.stats.freed_pages_scanned += 1
+  }
+  for row in walk.rows {
+    let (table, strong, by_shape, by_count_candidates) = infer_table(
+      work,
+      row.record.values,
+    )
+    let table = match table {
+      Some(table) => table
+      None => {
+        result.diagnostics.push(
+          AmbiguousTable(id, by_shape, by_count_candidates),
+        )
+        continue
+      }
+    }
+    let live = match evidence.get(table.name) {
+      Some(live) => live
+      None => {
+        let computed = live_evidence(table)
+        evidence.set(table.name, computed)
+        computed
+      }
+    }
+    let inference = if strong {
+      "table_inferred_by_signature"
+    } else {
+      "table_inferred_by_column_count"
+    }
+    match classify_slot_record(live, Some(row.rowid), row.record.values) {
+      LiveCopy => {
+        result.stats.live_rowid_rejected += 1
+        result.diagnostics.push(LiveRowidRejected(id, table.name, row.rowid))
+        continue
+      }
+      // Unreachable in this pass: a freed-page row always has a rowid, and
+      // `LivePayload` is only returned for a record without one.
+      LivePayload => continue
+      Report(_, state, _) => {
+        let basis = match state {
+          Superseded =>
+            "\{source},rowid_live,payload_changed,cell_intact,rowid_from_cell_header,reuse_undecidable,\{inference}"
+          _ =>
+            "\{source},rowid_absent_from_live,cell_intact,rowid_from_cell_header,\{inference}"
+        }
+        // A freed page names no table: attribution is inference, whether from a
+        // unique serial-type signature or from a unique column count, and a
+        // dropped table of the same shape is indistinguishable from the surviving
+        // one (copying a table's rows elsewhere and dropping it leaves exactly
+        // that). So a freed-page deletion is Medium at best. High would need a
+        // certain table *and* a certain rowid, and no residue in a page has both:
+        // a page hole has the table and not the row, a freed page the row and not
+        // the table.
+        let report_confidence = Medium
+        let provenance : Provenance = {
+          page: row.cell.page,
+          offset: row.cell.offset,
+          len: row.cell.len,
+        }
+        if merge_seen(
+            seen,
+            result,
+            table.name,
+            Some(row.rowid),
+            row.record.values,
+            provenance,
+          ) {
+          continue
+        }
+        result.records.push({
+          table: table.name,
+          rowid: Some(row.rowid),
+          tier: Full,
+          confidence: report_confidence,
+          state,
+          basis,
+          provenance: [
+            { page: row.cell.page, offset: row.cell.offset, len: row.cell.len, },
+          ],
+          columns: row.record.values,
+        })
+        remember_seen(
+          seen,
+          result,
+          table.name,
+          Some(row.rowid),
+          row.record.values,
+          provenance,
+        )
+        if state == Superseded {
+          result.stats.superseded_records += 1
+        }
+        if source == "orphan_page" {
+          result.stats.orphan_records += 1
+        } else {
+          result.stats.freed_records += 1
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Pass 2: the leaf pages the freelist owns. A page a table still reaches is not
+/// free, whatever the chain says.
 fn carve_freed_pages(
   database : @page.Database,
   work : Array[TableWork],
   freelist : Array[@freelist.FreelistEntry],
+  evidence : Map[String, LiveEvidence],
   result : CarveResult,
   seen : Seen,
 ) -> Unit {
@@ -885,81 +1159,45 @@ fn carve_freed_pages(
     if entry.role != Leaf {
       continue
     }
-    let id = entry.page
-    // A page that is still reachable is not free, whatever the chain says.
-    if result.referenced.contains(id) {
+    if result.referenced.contains(entry.page) {
       continue
     }
-    let page = database.page(id.to_int64()) catch { _ => continue }
-    let layout = @page.btree_layout(page) catch { _ => continue }
-    if layout.kind != @page.LeafTable {
+    carve_freed_like_page(
+      database,
+      work,
+      entry.page,
+      "freed_page",
+      evidence,
+      result,
+      seen,
+    )
+  }
+}
+
+///|
+/// Pass 2b: orphan pages — pages no table reaches and the freelist does not own,
+/// which SQLite has leaked (a failed balance, a truncated file). They are residue
+/// all the same: leaving them unread would put real deletions into the harness's
+/// `fn` column with nothing said about them.
+fn carve_orphan_pages(
+  database : @page.Database,
+  work : Array[TableWork],
+  freelist : Array[@freelist.FreelistEntry],
+  evidence : Map[String, LiveEvidence],
+  result : CarveResult,
+  seen : Seen,
+) -> Unit {
+  let listed : Set[Int32] = Set([])
+  for entry in freelist {
+    listed.insert(entry.page)
+  }
+  for id in 2..<=database.page_count {
+    if result.referenced.contains(id) || listed.contains(id) {
       continue
     }
-    let walk = @btree.walk_table(database, id.to_int64())
-    if walk.rows.is_empty() {
-      result.diagnostics.push(FreedPageSkipped(id))
-      continue
-    }
-    result.stats.freed_pages_scanned += 1
-    for row in walk.rows {
-      let (table, strong) = infer_table(work, row.record.values)
-      match table {
-        None => result.diagnostics.push(AmbiguousTable(id, 0))
-        Some(table) =>
-          if @btree.live_rowids(table.walk).contains(row.rowid) {
-            result.stats.live_rowid_rejected += 1
-            result.diagnostics.push(
-              LiveRowidRejected(id, table.name, row.rowid),
-            )
-            continue
-          }
-      }
-      let table = match table {
-        Some(table) => table
-        None => continue
-      }
-      let basis = if strong {
-        "freed_page,cell_intact,rowid_recovered,table_inferred_by_signature"
-      } else {
-        "freed_page,cell_intact,rowid_recovered,table_inferred_by_column_count"
-      }
-      let provenance : Provenance = {
-        page: row.cell.page,
-        offset: row.cell.offset,
-        len: row.cell.len,
-      }
-      if merge_seen(
-          seen,
-          result,
-          table.name,
-          Some(row.rowid),
-          row.record.values,
-          provenance,
-        ) {
-        continue
-      }
-      result.records.push({
-        table: table.name,
-        rowid: Some(row.rowid),
-        tier: Full,
-        confidence: Medium,
-        state: Deleted,
-        basis,
-        provenance: [
-          { page: row.cell.page, offset: row.cell.offset, len: row.cell.len, },
-        ],
-        columns: row.record.values,
-      })
-      remember_seen(
-        seen,
-        result,
-        table.name,
-        Some(row.rowid),
-        row.record.values,
-        provenance,
-      )
-      result.stats.freed_records += 1
-    }
+    carve_freed_like_page(
+      database, work, id, "orphan_page", evidence, result, seen,
+    )
   }
 }
 
@@ -1012,7 +1250,7 @@ fn carve_history(
         Some(rowid) => rowid
         None => continue
       }
-      let (table, _) = infer_table(work, cell.record.values)
+      let (table, _, _, _) = infer_table(work, cell.record.values)
       let table = match table {
         Some(table) => table
         None => continue
@@ -1054,7 +1292,11 @@ fn carve_history(
         tier: Full,
         confidence: Medium,
         state,
-        basis: "\{image.source}_superseded,cell_intact,rowid_recovered,table_inferred",
+        basis: if state == Superseded {
+          "\{image.source}_superseded,cell_intact,rowid_from_cell_header,reuse_undecidable,table_inferred"
+        } else {
+          "\{image.source}_deleted,cell_intact,rowid_from_cell_header,table_inferred"
+        },
         provenance: [provenance],
         columns: cell.record.values,
       })
@@ -1095,9 +1337,13 @@ pub fn carve(
       freed_records: 0,
       live_rowid_rejected: 0,
       ambiguous_slots: 0,
+      live_copy_rejected: 0,
+      live_payload_rejected: 0,
       history_pages_scanned: 0,
       history_records: 0,
       superseded_records: 0,
+      orphan_pages_scanned: 0,
+      orphan_records: 0,
     },
     referenced: Set([]),
   }
@@ -1158,7 +1404,11 @@ pub fn carve(
   // Passes that know a rowid run first: a rowid-less sighting of the same bytes
   // then folds into them instead of being reported a second time.
   let freelist = @freelist.walk_freelist(database)
-  carve_freed_pages(database, work, freelist.pages, result, seen)
+  // One live view per table, shared by the passes that need it. Built lazily: a
+  // file with no freed page pays nothing for a live view it never consults.
+  let evidence : Map[String, LiveEvidence] = Map([])
+  carve_freed_pages(database, work, freelist.pages, evidence, result, seen)
+  carve_orphan_pages(database, work, freelist.pages, evidence, result, seen)
   carve_history(database, work, history, result, seen)
   for table in work {
     if table.walk.rows.is_empty() {

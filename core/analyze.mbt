@@ -165,12 +165,19 @@ fn diagnostic_of(issue : @carve.CarveIssue) -> @report.Diagnostic {
         offset: None,
         message: "table \{table} is WITHOUT ROWID; its cells are index records and are not carved",
       }
-    AmbiguousTable(page, candidates) =>
+    AmbiguousTable(page, by_shape, by_count) =>
       {
         category: "Unsupported",
         page: Some(page),
         offset: None,
-        message: "freed page rows fit no single table (\{candidates} candidates)",
+        message: "freed page rows fit no single table (\{by_shape} by signature, \{by_count} by column count)",
+      }
+    OrphanPageSkipped(page) =>
+      {
+        category: "Unsupported",
+        page: Some(page),
+        offset: None,
+        message: "orphan page holds no readable rowid-bearing cells",
       }
     FreedPageSkipped(page) =>
       {
