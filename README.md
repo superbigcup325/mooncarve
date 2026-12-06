@@ -12,10 +12,12 @@ MoonCarve reads both, and every recovered record carries where it came from.
 > carves rows deleted into page freeblocks *and* rows left on freed pages, and
 > applies the `-wal` and `-journal` sidecars, and writes a deterministic JSON or
 > self-contained HTML report with provenance. On the fixtures: 100% precision,
-> 100% recall where the evidence is a WAL or journal, 84.6% for in-page
+> 100% recall where the evidence is a WAL or journal, 88.1% for in-page
 > deletions, 93.4% when a whole table was deleted, zero live rows re-reported.
-> The same core also runs in the browser with no upload —
-> see [docs/ROADMAP.md](docs/ROADMAP.md).
+> The same core also runs in the browser with no upload. Measured against the
+> the third-party SQLite Forensic Corpus and against `sqlite3 .recover` and
+> FQLite 5.41 on the same bytes — [docs/comparison.md](docs/comparison.md). The
+> plan is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## What it does
 
@@ -33,8 +35,7 @@ MoonCarve reads both, and every recovered record carries where it came from.
 | In-page carving | shipped | a record is accepted only when it tiles the freed slot exactly; nothing is guessed |
 | Provenance | shipped | every recovered record carries page, offset and length |
 | Reproducible report | shipped (JSON, HTML) | SHA-256 of the input, sorted output, `--no-timestamp` for byte comparison, one self-contained page with no external request |
-| Rebuild into `.db` | planned | full rows and fragments in separate tables |
-| WAL and rollback journal | planned | WAL frames by commit boundary; rollback journal replayed for `DELETE` mode |
+| Rebuild into `.db` | shipped | `--rebuild`: a real SQLite file whose rows the engine itself reads back (rowids and values compared) |
 | Browser entry | shipped | `web/`: the same core compiled to JavaScript, File API as the `Source` adapter, report rendered in the page, no upload |
 
 ## What it does not do

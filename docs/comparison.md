@@ -1,0 +1,265 @@
+# Comparison with the other recovery tools
+
+Three runs are published here: the generated fixtures (L1) against
+`sqlite3 .recover`; five of those fixtures against FQLite's headless build; and
+the third-party SQLite Forensic Corpus (L2) against both mooncarve and
+`.recover`. Every number comes from running the tool on the same bytes with the
+same matcher, and every difference between the definitions is stated instead of
+left to the reader. Where a tool cannot be measured on these terms, the reason is
+written down and no number is quoted for it.
+
+Reproduce:
+
+```bash
+export PATH="$HOME/.moon/bin:$PATH"
+moon build --target native cmd/mooncarve
+python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+python3 tests/oracle/recover.py --db-root tests/fixtures/data --out /tmp/recover.json
+python3 tests/corpus/nemetz.py --out tests/fixtures/data/nemetz --json /tmp/nemetz.json
+python3 tests/corpus/nemetz_recover.py --out tests/fixtures/data/nemetz --json /tmp/nemetz-recover.json
+```
+
+## 1 The matcher all columns use
+
+A row's payload is the ordered `[type, value]` sequence of its columns:
+`["integer", str(int)]`, `["real", 16 hex digits of the big-endian IEEE-754
+double]`, `["text", s]`, `["blob", lowercase hex]`, `["null"]`. A float is
+compared by its bits, never by the digits a tool happened to print, so a
+different but numerically equal rendering cannot create or hide a match.
+
+One recovered row counts once and is consumed from a multiset of truth rows, so
+N truth rows with the same payload need N recovered rows. `matched` is the
+payload-hit count, `spurious` is a row that matches nothing the truth calls
+deleted, and `missed` is `deleted + superseded − matched`. `live_reread` is the
+invariant and is checked before everything else: a row whose *own* rowid still
+holds that payload, or — with no rowid — whose payload a live row holds, is live
+playback, never a recovered deletion.
+
+## 2 `sqlite3 .recover` on the generated fixtures
+
+`.recover` (SQLite 3.54.1, the system `sqlite3`) rebuilds a database from its
+schema, its b-tree pages and its freelist. It re-emits *every* row it can rebuild,
+including every live row, so its row count is not a deletion count; it is
+reported here together with how much of it is live-row playback. Rows it cannot
+attribute to a table are parked in a `lost_and_found` table; a payload that
+matches the truth there still counts as a hit, because the question is whether
+the bytes were reached, not whether the table name was recovered.
+
+| Scenario | Truth deleted | Truth superseded | mooncarve matched | mooncarve spurious | mooncarve live_reread | `.recover` rows | `.recover` matched | `.recover` live playback |
+|---|---|---|---|---|---|---|---|---|
+| `bulk` (3) | 483 | 0 | 283 | 0 | 0 | 3 132 | 283 | 2 846 |
+| `coalesced` (1) | 3 | 0 | 0 | 0 | 0 | 3 | 0 | 3 |
+| `copy_then_drop` (1) | 24 | 0 | 21 | 0 | 0 | 46 | 21 | 46 |
+| `deleted_counterpart` (3) | 1 101 | 0 | 525 | 0 | 0 | 2 583 | 6 | 2 574 |
+| `dupes` (1) | 7 | 0 | 2 | 0 | 0 | 13 | 0 | 13 |
+| `emptied_same_shape` (1) | 24 | 0 | 0 | 0 | 0 | 45 | 0 | 45 |
+| `freed_dupes` (1) | 16 | 0 | 10 | 0 | 0 | 20 | 10 | 20 |
+| `freed_pages` (10) | 2 592 | 0 | 238 | 0 | 0 | 7 362 | 40 | 7 312 |
+| `freelist` (4) | 4 424 | 0 | 4 134 | 0 | 0 | 4 138 | 4 134 | 0 |
+| `in_page` (26) | 4 104 | 0 | 3 617 | 0 | 0 | 8 178 | 0 | 8 152 |
+| `journal` (2) | 738 | 0 | 738 | 0 | 0 | 2 214 | 738 | 1 474 |
+| `reuse` (1) | 0 | 1 | 1 | 0 | 0 | 20 | 0 | 20 |
+| `twotables` (1) | 9 | 0 | 2 | 0 | 0 | 42 | 2 | 40 |
+| `updated` (3) | 0 | 1 101 | 102 | 0 | 0 | 3 321 | 0 | 3 318 |
+| `wal` (3) | 1 107 | 0 | 1 107 | 0 | 0 | 2 571 | 0 | 2 568 |
+| total (61) | 14 632 | 1 102 | 10 780 | 0 | 0 | 33 688 | 5 234 | 28 431 |
+
+The last two `.recover` columns overlap: a row can be both a payload hit (it
+equals a deleted row) and live playback (it also equals a live row's payload,
+when a deleted row and a live row share bytes). For the fixture corpus that
+overlap is 21 rows; it is the same case `cmd/verify carve` resolves by rowid.
+
+What the table says, in order of how much it matters:
+
+- **In-page deletions are the difference the README claims.** On the 26
+  `in_page` fixtures, `.recover` matched 0 of 4 104 deleted rows and mooncarve
+  matched 3 617. `.recover` does not read the freeblocks inside a page; the same
+  run with `--ignore-freelist` changes nothing on those fixtures (8 178 rows both
+  ways), which is the direct measurement of that.
+- **Overlays are not free.** On the three `wal` fixtures `.recover` matched 0 of
+  1 107: sqlite3 opens the image, applies the WAL, and therefore reports the
+  post-delete state, where the rows are gone. mooncarve reads the base image and
+  the committed frames itself, so the deleted rows are still there. On the
+  `journal` fixtures the two agree (738 each): a hot journal is rolled back on
+  open, which puts the pre-delete pages back, and `.recover` then reads the freed
+  cells out of them.
+- **Freelist rows are common ground.** When a whole table was emptied, both
+  tools find the same 4 134 of 4 424 rows. `--ignore-freelist` drops
+  `.recover`'s output on that fixture from 4 138 to 4 rows, and does not change
+  mooncarve, which reads the chain itself.
+- **Freed pages and relocated rows.** On `freed_pages` and `bulk`,
+  `.recover` reaches 40 and 283 rows, mooncarve 238 and 283. The rows it does
+  not get are the ones SQLite relocated into live pages, where the residue is a
+  copy of a live row and `.recover` cannot tell the copy from the original.
+- **Live playback dominates the output.** 28 431 of `.recover`'s 33 688 rows are
+  live rows that never left; a user who reads its row count as "recovered
+  deleted rows" is off by a factor of six. mooncarve has no such column: a record
+  it reports is a residue, and the live-row guard is what keeps the 0.
+
+### Two limits of `.recover` found by this run
+
+- A text value that contains a NUL is printed up to the NUL (SQL text cannot
+  carry one), so 1 live row per fixture cannot round-trip through its dump. The
+  fixtures carry such a value on purpose (`"﻿中文é😀\u0000끝"`); every earlier
+  fixture row round-trips exactly.
+- On several fixtures `.recover` emits more rows carrying a live rowid *and*
+  payload than the truth has live rows (for example 1 094 rows for 738 live
+  rows). Those extra rows are stale copies of live rows on freed pages; identity
+  plus payload cannot separate them, which is why `cmd/verify carve` counts such
+  a copy as a moved copy and drops it rather than as a deletion.
+
+## 3 FQLite 5.41 (headless) on five fixtures
+
+FQLite is a Java Swing application; its 5.41 release also ships
+`fqlite-headless-5.41.zip` with `Main-Class: fqlite.headless.Main`, so it can be
+run without a display:
+
+```bash
+java -jar fqlite-headless-5.41.jar --json out.json --summary evidence.db
+```
+
+Measured on the same five fixtures, with the same truth files, on a machine with
+OpenJDK 27.0.1.1. Two runs with the same flags render byte-identically apart from
+`durationMs`, the database is opened read-only (its SHA-256 is unchanged), and
+the exit codes are contractual: `0` analysed, `1` analysis failed, `2` bad
+arguments — all three observed.
+
+**It cannot be compared byte-exactly, and the reason is in its export layer.** A
+recovered value is a `java.lang.String`: there is no serial type, a `REAL` is
+printed with eight decimals (`0.30000000000000004` → `0.30000000`,
+`1e-300` → `0.00000000`), `BLOB` bytes are replaced by a `[BLOB-0] ` placeholder
+in JSON and CSV (they exist only behind the Java API), and 3- and 6-byte
+integers are printed unsigned (`0xFF0000` → `16711680` where SQLite reads
+`-65536`). The `[type, value]` key this document matches on cannot be
+reconstructed from its output, and the byte-exact `matched` is 0 by construction:
+every truth row in the five fixtures carries a real or a blob column.
+
+What can be measured is value level, with the unsigned-integer reading
+compensated and blobs treated as wildcards:
+
+| Fixture | Truth deleted | FQLite `DELETED` (its table) | FQLite `D`/`UNKNOWN` | matched | missed | spurious | live playback | byte-exact |
+|---|---|---|---|---|---|---|---|---|
+| `512_utf-8_many` | 369 | 3 | 363 | 7 | 362 | 359 | 358 | 0 |
+| `4096_utf-8_many_wal` | 369 | 0 | 16 | 5 | 364 | 11 | 10 | 0 |
+| `512_utf-8_many_journal` | 369 | 3 | 363 | 7 | 362 | 359 | 358 | 0 |
+| `512_utf-8_many_freelist` | 1 106 | 1 | 1 094 | 1 095 | 11 | 0 | 0 | 0 |
+| `edge/dupes` | 7 | 4 | 0 | 2 | 5 | 2 | 0 | 0 |
+
+Three behaviours a comparison has to know about:
+
+- Rows pulled out of free space are filed under a synthetic table `D` with
+  status `UNKNOWN` and 13 of the 14 columns; mapping that back to `samples` is a
+  measurement-time convention, not something the tool states.
+- On the freed-page fixture one `DELETED` claim (offset 571 141) carries the
+  payload a live rowid still holds — a live row reported as deleted on a
+  deletion claim, which is the invariant mooncarve is built around. The other
+  357 live-payload hits are `UNKNOWN` page-hole residue, i.e. no claim.
+- With a `-journal` present, the default replays it and reports 363 rowids the
+  truth calls deleted as `LIVE` (737 → 1 100 distinct live rowids);
+  `--no-journal` restores 737.
+
+Conclusion: FQLite is usable as a value-level cross-check on text and integer
+columns, and not as a byte-exact oracle. Its precision on the plain `DELETED`
+claims was 1/3, —, 1/3, 1/1, 2/4 on these five fixtures, with the live reread
+above; that is a statement about this comparison, not a general verdict on the
+tool, whose strengths (many formats, a GUI, a headless mode at all) are outside
+what this project measures.
+
+## 4 The third-party corpus (L2)
+
+The SQLite Forensic Corpus (Nemetz, Schmitt, Freiling; FAU Erlangen-Nuremberg;
+CC0) is 141 databases with an XML answer key per file. Version 2 is a superset
+of version 1: 77 well-formed images (categories 01–0E, the DFRWS EU 2018
+release) and 64 anti-forensic variants of them (categories 11–19, the IMF 2018
+extension), which are deliberately malformed. `tests/corpus/nemetz.py` pins the
+commit and the archive hash, reads the keys, runs `cmd/mooncarve`, and prints the
+table below; `tests/corpus/nemetz_recover.py` does the same for `.recover`.
+
+Keys describe 1 371 rows as deleted (plus 120 rows of tables the key marks
+deleted at table level, which is a different claim and is not in the row-level
+denominator), and only two categories hold most of them: 18 (freelist trunks,
+967) and 17 (freeblock structures, 195), both anti-forensic.
+
+| Half | Files | Truth deleted | mooncarve matched | mooncarve precision | mooncarve recall | mooncarve live_reread | `.recover` rows | `.recover` matched | `.recover` live playback |
+|---|---|---|---|---|---|---|---|---|---|
+| v1 (01–0E) | 77 | 209 | 11 | 100% | 5.3% | 0 | 18 284 | 2 | 18 021 |
+| anti-forensic (11–19) | 64 | 1 162 | 0 | n/a | 0% | 0 | 6 197 | 0 | 5 422 |
+| total | 141 | 1 371 | 11 | 100% | 0.8% | 0 | 24 481 | 2 | 23 443 |
+
+Per category, where the two tools differ at all:
+
+| Category | Truth deleted | mooncarve matched | `.recover` matched |
+|---|---|---|---|
+| 07 fragmented contents | 1 | 0 | 0 |
+| 0A deleted tables | 50 | 0 | 0 |
+| 0C deleted records | 101 | 8 | 0 |
+| 0D overwritten records | 45 | 0 | 0 |
+| 0E deleted overflow pages | 12 | 3 | 2 |
+| 17 freeblock structures | 195 | 0 | 0 |
+| 18 freelist trunks | 967 | 0 | 0 |
+
+Reading it:
+
+- **Recall is 5.3% on the well-formed half and 0.8% overall.** The corpus was
+  built to hold what a tool would like to find but finds hard: the deleted cells
+  sit in page holes whose first bytes the freeblock header overwrote, overflow
+  chains that were freed, tables that were dropped. Our own fixtures score 75.2%
+  because their rowids are long enough that the record header survives; the
+  corpus shows what happens when it does not. This is the number to quote, and
+  the reason `docs/decisions.md` D3/D18 refuse to guess the eaten header bytes
+  instead of reconstructing them: the one experiment that tried raised recall on
+  one fixture and broke precision elsewhere.
+- **Precision stays 100%, and `live_reread` is 0.** No recovered record on any
+  of the 141 files matches a row the key calls live — the second number is the
+  one this project treats as a gate.
+- **`.recover` matched 2 of the 1 371.** It emits 24 481 rows, 96% of them live
+  rows that never left, and 2 809 rows it could not attribute to a table at all
+  (parked in `lost_and_found`; two of those are the 0E rows above, which is why
+  the comparison counts payloads there and not table names). Its output is not a
+  deletion claim, and the column is here because a comparison that hid it would
+  flatter mooncarve. On the 0E image the two tools reach the same two rows:
+  `.recover` through the lost-and-found table, mooncarve through freed-page
+  attribution with the basis saying the table is inferred.
+- **Two categories are the honest ceiling of both tools.** Neither tool recovers
+  the 967 rows of category 18 or the 195 rows of category 17: the anti-forensic
+  extension rewrote the freeblock and freelist structures those rows lived in.
+- **The anti-forensic half found a real false positive, and it is fixed.** On
+  `11-04_antifor.db` the schema's root page pointer for `users` was changed to
+  point at an *index* page. The b-tree walk then reached no live row, and the
+  orphan-page pass attributed the table's intact leaf page to `users` by column
+  count and reported its 10 live rows as `deleted` — 10 live-row re-reads on a
+  file where nothing was deleted, which is exactly the failure a live-row gate
+  exists to catch. `core/carve` now refuses to attribute a freed or orphan page
+  to a table whose root page is not a table b-tree page, and diagnoses it
+  (`RootPageNotTable`); the corpus gate went from 10 live rereads to 0. The
+  regression is pinned by the corpus job in CI, which fails on any live reread or
+  on any recovered record that matches no deleted row.
+- `sqlite3` refused 2 of the 141 images outright (`19-01_antifor.db`,
+  `19-02_antifor.db`: file length not a multiple of the page size). mooncarve
+  refuses them with the same category (`Format: BadFileLength`) rather than
+  reading past the declared pages.
+
+## 5 Not compared
+
+- **sqlite4n6.** No repository or release was found for it (GitHub repository
+  search for `sqlite4n6` returns nothing), so it was not run. The design notes
+  cite its ADR and its published numbers against the same corpus; those are not
+  reproduced here as if they were our measurements.
+- **`undark`.** Not run: it is a utility for reading and dumping SQLite files,
+  and its deletion-recovery behaviour on these fixtures is not what this table
+  asks about.
+- Index pages, ptrmap and `WITHOUT ROWID` tables are out of scope for every tool
+  row here, as recorded in `docs/decisions.md` D6.
+
+## 6 What the numbers do and do not say
+
+- The comparison is between tools, not between formats: all rows above come
+  from the same bytes, with the same truth, and the matcher is one
+  implementation.
+- `.recover` and FQLite are not deletion carvers. Their rows include live rows,
+  and that is reported, not subtracted away silently.
+- FQLite's value-level column is conditional on a documented rendering
+  compensation; it must not be quoted next to a precision figure computed on
+  byte-exact keys.
+- On the corpus, mooncarve's recall is low and published; its precision and its
+  zero live reread are the claims that hold across every corpus measured so far.

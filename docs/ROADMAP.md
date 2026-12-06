@@ -254,6 +254,8 @@ Response: publish the number. Relaxing the rule is a correctness regression
 - `core/` root package: `Source` port and `analyze`
 - `cmd/mooncarve report`: file → `Source` → report, `--no-timestamp`, exit codes
   per [`architecture.md`](architecture.md) §6
+- `cmd/verify corpus`: every `.db` under a directory, twice — a report or a typed
+  refusal, never an abort, and byte-identical between the runs (delivered 12-07)
 - CI: a two-run byte diff job and the corpus Gate B job
 
 **Prerequisites** — S2 green; Gate A numbers recorded.
@@ -263,7 +265,7 @@ Response: publish the number. Relaxing the rule is a correctness regression
 ```bash
 moon run cmd/verify -- wal     tests/fixtures/wal
 moon run cmd/verify -- journal tests/fixtures/journal
-moon run cmd/verify -- corpus  tests/fixtures/corpus
+moon run cmd/verify -- corpus  "$(cat tests/fixtures/data/nemetz/root.txt)"
 moon run cmd/mooncarve -- report tests/fixtures/deleted/a.db --no-timestamp -o a.json
 moon run cmd/mooncarve -- report tests/fixtures/deleted/a.db --no-timestamp -o b.json
 cmp a.json b.json
@@ -294,9 +296,16 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
 - browser entry: File API → `Source`, download of the report, no upload, single
   threaded
 - CLI polish: `-o`, `--html`, documented exit codes
-- multi-tool comparison table for the same fixtures: `sqlite3 .recover`,
-  headless FQLite, sqlite4n6
-- docs: README status and comparison, architecture and roadmap current
+- ~~multi-tool comparison table for the same fixtures~~ — delivered
+  2026-12-07 in [`comparison.md`](comparison.md): `sqlite3 .recover` on all 61
+  generated fixtures and both tools on the 141-file third-party corpus
+  (`tests/oracle/recover.py`, `tests/corpus/nemetz.py`,
+  `tests/corpus/nemetz_recover.py`), FQLite 5.41 headless on five fixtures, and
+  the reason sqlite4n6 has no row (no upstream found). Differences and the
+  limits of each measurement are printed, not summarised away.
+- ~~docs: README status and comparison, architecture and roadmap current~~ —
+  delivered; `comparison.md` is the new page, and the numbers in README and here
+  are the re-measured ones
 - demo material for the December review
 
 **Prerequisites** — S3 green; Gate B holds.
@@ -315,7 +324,8 @@ moon run cmd/mooncarve -- report tests/fixtures/deleted/a.db --no-timestamp -o n
 |---|---|
 | native vs browser | the bytes the page downloads for the same fixture equal `native.json` |
 | HTML | opens offline, no outbound request |
-| comparison table | every difference against the other tools explained, none hidden |
+| comparison table | every difference against the other tools explained, none hidden — [`comparison.md`](comparison.md) |
+| third-party corpus | `live_reread = 0` and every recovered record matches a deleted row, over 141 images (`tests/corpus/nemetz.py`, CI job `corpus`) |
 | `moon fmt && moon info` | clean diff |
 
 The browser comparison is run by hand in S4 and recorded with the acceptance
@@ -362,7 +372,8 @@ Order when a sprint actually slips:
 The page → record → b-tree → freelist → carving → report → CLI chain is not cut.
 There is no project without carving and the zero-live-re-read rule.
 
-## Status, 2026-12-06 (S1–S4 landed; classifier revised 12-06)
+## Status, 2026-12-07 (S1–S4 landed; classifier revised 12-06; L2 corpus and the
+comparison table landed 12-07)
 
 | Area | State |
 |---|---|
@@ -388,6 +399,13 @@ There is no project without carving and the zero-live-re-read rule.
 | export: CSV, and a rebuilt database accepted by SQLite itself | delivered |
 | fragments (inline prefix of a cut record), index pages | fragments delivered; index pages not read |
 | browser entry (`web/`) | delivered |
+| `cmd/verify corpus`: every `.db` under a directory, twice, a report or a typed refusal, never an abort | delivered 12-07 |
+| `tests/corpus/nemetz.py`: pinned SQLite Forensic Corpus (CC0), XML answer keys, precision/recall with denominators, `live_reread` and spurious-record gates | delivered 12-07 |
+| `tests/corpus/nemetz_recover.py`: `sqlite3 .recover` scored on the same corpus images with the same matcher | delivered 12-07 |
+| `tests/oracle/recover.py`: same-bytes `.recover` table on all 61 generated fixtures, with `--ignore-freelist` contrast | delivered 12-07 |
+| `core/carve`: a table whose schema root page is not a table b-tree page is diagnosed and no freed or orphan page is attributed to it | delivered 12-07 (found by the anti-forensic corpus: 10 live rows were re-read as deleted) |
+| CI: `corpus` job (answer-key run plus the directory sweep) | delivered (local run; GitHub Actions not exercised yet) |
+| `docs/comparison.md`: `.recover`, FQLite 5.41 headless and the third-party corpus, with the limits of each column written down | delivered 12-07 |
 
 Measured at landing (2026-12-03): 37 tests green on wasm, wasm-gc, js and native;
 49 delete fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256
@@ -396,6 +414,18 @@ Re-measured 2026-12-06: `moon check --deny-warn` and 38 tests green on every
 target; `live_reread = 0` on the delete, update and edge corpora; two report runs
 byte-identical. Every recovered record that carries a rowid (6 339 of 10 780) was
 checked against the truth that owns its rowid and payload, and none disagreed.
+
+Measured 2026-12-07 on the third-party corpus (141 images, 1 371 rows the keys
+call deleted): 11 recovered, all 11 matching a deleted row (precision 100%),
+`live_reread = 0`, recall 5.3% on the 77 well-formed images and 0.8% overall —
+the anti-forensic half holds 1 162 of the deleted rows and neither mooncarve nor
+`.recover` reaches any of them. On the same bytes `sqlite3 .recover` matched 2 of
+the 1 371 and emitted 24 481 rows, 96% of them live-row playback (2 809 rows it
+could not attribute to a table were parked in `lost_and_found`; two of those are
+the two matches). The directory
+sweep over the same corpus: 141 databases, 139 reports, 2 refusals
+(`Format: BadFileLength`), 0 unreadable, 0 nondeterministic. The full tables and
+what each column means are in [`comparison.md`](comparison.md).
 
 Known gaps: a page hole has no identity the page can vouch for, so a hole record is
 `guessed` at low confidence even when its old cell header is still readable in the
@@ -409,5 +439,10 @@ saying the attribution is inferred; `freelist` and `freed_pages` scenarios still
 lose rows SQLite relocated into live pages; update recall over every rewritten row
 is 9.2%, and 87.9% over the 116 old payloads that survive in the image, since the
 residue measure is an image scan (a slot scan can still fail on residue the file
-holds); and `WITHOUT ROWID` tables and `ALTER TABLE` default backfill are not
-compared.
+holds); third-party corpus recall is 5.3% on the well-formed half: the deleted
+cells there lose their record-header bytes to the four-byte freeblock header, so
+the exact-tiling rule refuses them (D3/D18), and the anti-forensic half is
+unreachable by design and by both tools measured; a table whose root page is not
+a table b-tree page is diagnosed instead of read, so a dropped table's rows are
+not attributed to a surviving table of the same shape; and `WITHOUT ROWID` tables
+and `ALTER TABLE` default backfill are not compared.

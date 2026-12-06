@@ -198,12 +198,12 @@ the page it happened on.
 | `page`, `record` | unit tests plus row-for-row comparison against Python `sqlite3` on 30+ fixtures | all green |
 | `btree` | agreement with `PRAGMA integrity_check`, `page_count`, `freelist_count` | all green |
 | `freelist` | hand-labelled expectations on the delete fixtures | all green |
-| `carve` | fixture ground truth and Nemetz answer keys, precision and recall with denominators | numbers published, compared per version |
+| `carve` | fixture ground truth and Nemetz answer keys, precision and recall with denominators | numbers published, compared per version ([`comparison.md`](comparison.md); L2 wired 2026-12-07) |
 | I5 | the whole corpus, main image and overlays | 0 live-row re-read; CI gate, no switch |
 | `wal`, `journal` | double run against `sqlite3` checkpoint and journal behaviour | all green |
 | malformed input | truncation, bit flips, page-number cycles | 0 panics |
 | report | two runs byte-identical; wasm and native identical | empty diff |
-| oracle | same bytes through `sqlite3 .recover`, headless FQLite, sqlite4n6 | differences documented in the README, not hidden |
+| oracle | same bytes through `sqlite3 .recover`, headless FQLite, sqlite4n6 | differences documented in [`comparison.md`](comparison.md), not hidden; sqlite4n6 was not run because no upstream is published |
 
 ## 9 Not a layer
 
