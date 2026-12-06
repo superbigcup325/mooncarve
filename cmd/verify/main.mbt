@@ -89,6 +89,17 @@ async fn main {
         @env.exit(status)
       }
     }
+    [_, "corpus", directory] => {
+      let status = corpus_directory(directory) catch {
+        error => {
+          log_error("", "Input", @debug.to_string(error), None, None)
+          1
+        }
+      }
+      if status != 0 {
+        @env.exit(status)
+      }
+    }
     [_, "carve", directory] => {
       let status = carve_directory(directory) catch {
         error => {
@@ -104,6 +115,9 @@ async fn main {
       println("usage: moon run cmd/verify -- decode <dir>")
       println("       moon run cmd/verify -- freelist <dir>")
       println("       moon run cmd/verify -- carve  <fixture-dir>")
+      println(
+        "       moon run cmd/verify -- corpus <dir>     (every .db, twice)",
+      )
       println("       moon run cmd/verify -- wal    <dir>   (reads *.db-wal)")
       println(
         "       moon run cmd/verify -- journal <dir>  (reads *.db-journal)",
