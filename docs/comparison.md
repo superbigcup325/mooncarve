@@ -86,8 +86,10 @@ What the table says, in order of how much it matters:
   `journal` fixtures the two agree (738 each): a hot journal is rolled back on
   open, which puts the pre-delete pages back, and `.recover` then reads the freed
   cells out of them.
-- **Freelist rows are common ground.** When a whole table was emptied, both
-  tools find the same 4 134 of 4 424 rows. `--ignore-freelist` drops
+- **Freelist rows are common ground, with a difference in attribution.** When a
+  whole table was emptied, both tools find the same 4 134 of 4 424 rows; all
+  4 134 are in `.recover`'s `lost_and_found`, and all 4 134 carry `samples` in
+  mooncarve's report. `--ignore-freelist` drops
   `.recover`'s output on that fixture from 4 138 to 4 rows, and does not change
   mooncarve, which reads the chain itself.
 - **Freed pages and relocated rows.** On `freed_pages` and `bulk`,
@@ -98,6 +100,12 @@ What the table says, in order of how much it matters:
   live rows that never left; a user who reads its row count as "recovered
   deleted rows" is off by a factor of six. mooncarve has no such column: a record
   it reports is a residue, and the live-row guard is what keeps the 0.
+- **Most of what `.recover` does reach, it cannot attribute.** Of its 5 234
+  payload hits, 4 496 are rows it filed in `lost_and_found`: the bytes are there
+  and the table is not. The other 738 are the journal fixtures, where the table
+  was still in the schema after the rollback. mooncarve's 10 780 all carry a
+  table, because the table is inferred from the schema and limited to one
+  candidate.
 
 ### Two limits of `.recover` found by this run
 
@@ -208,8 +216,10 @@ Reading it:
   sit in page holes whose first bytes the freeblock header overwrote, overflow
   chains that were freed, tables that were dropped. Our own fixtures score 75.2%
   because their rowids are long enough that the record header survives; the
-  corpus shows what happens when it does not. This is the number to quote, and
-  the reason `docs/decisions.md` D3/D18 refuse to guess the eaten header bytes
+  corpus shows what happens when it does not. (75.2% is over the 49 delete
+  images; over all 61 fixtures it is 68.5%, 10 780 of 15 734 deleted and
+  superseded rows.) This is the number to quote, and the reason
+  `docs/decisions.md` D3/D18 refuse to guess the eaten header bytes
   instead of reconstructing them: the one experiment that tried raised recall on
   one fixture and broke precision elsewhere.
 - **Precision stays 100%, and `live_reread` is 0.** No recovered record on any

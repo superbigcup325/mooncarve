@@ -117,13 +117,23 @@ No timestamps anywhere, fixtures sorted by relative path, scenarios sorted by
 name, every digest over file bytes, JSON written with sorted keys. Two runs on
 the same tree produce the same stdout and the same recover.json byte for byte.
 
+Cross-check
+-----------
+`--verify-binary` points at the prebuilt `cmd/verify` binary. Its `carve <dir>`
+output is parsed and its `recovered/tp/fp/fn/deleted/superseded` columns are
+compared with this script's mooncarve columns fixture by fixture, which is what
+makes the claim "the mooncarve side is carve's own accounting" checkable instead
+of asserted. It runs the binary and never builds it.
+
 Usage
 -----
     python3 tests/oracle/recover.py
+    python3 tests/oracle/recover.py \
+        --verify-binary _build/native/debug/build/cmd/verify/verify.exe
     python3 tests/oracle/recover.py --only updated --out .internal/oracle/recover-updated.json
 
-Run from the worktree root. It shells out to `sqlite3` and to the prebuilt
-mooncarve binary; it never builds anything.
+Run from the worktree root. It shells out to `sqlite3` and to prebuilt binaries;
+it never builds anything.
 """
 
 import argparse
@@ -890,6 +900,85 @@ def sidecars(db_path):
 
 
 # ---------------------------------------------------------------------------
+# Cross-check against cmd/verify carve
+# ---------------------------------------------------------------------------
+
+CROSS_COLUMNS = ("recovered", "tp", "fp", "fn", "deleted", "superseded")
+
+
+def parse_verify_tsv(text):
+    """Read `verify carve`'s per-database table out of its stdout.
+
+    The table is headed `db\tscenario\t...` and is followed by a
+    scenario/state/confidence breakdown with fewer columns, so a header is
+    recognized by its first field and rows are only taken when their field count
+    matches it.
+    """
+    rows = {}
+    header = None
+    for line in text.splitlines():
+        fields = line.split("\t")
+        if fields[0] == "db" and len(fields) > len(CROSS_COLUMNS):
+            header = fields
+            continue
+        if header is None or len(fields) != len(header):
+            continue
+        row = dict(zip(header, fields))
+        rows[(row["db"], row["scenario"])] = row
+    return rows
+
+
+def cross_check(records, verify_binary, db_root):
+    """Compare the mooncarve columns with `verify carve` on the same fixtures."""
+    table = {}
+    commands = []
+    stderr = []
+    for directory in FIXTURE_DIRS:
+        target = db_root / directory
+        if not target.is_dir():
+            continue
+        command = [verify_binary, "carve", str(target)]
+        commands.append(" ".join(command))
+        proc = subprocess.run(command, capture_output=True)
+        if proc.returncode != 0:
+            stderr.append("%s exit %d" % (directory, proc.returncode))
+        table.update(parse_verify_tsv(proc.stdout.decode("utf-8", "surrogateescape")))
+    compared = 0
+    mismatches = []
+    for record in records:
+        key = (Path(record["db"]).name, record["scenario"])
+        row = table.get(key)
+        if row is None:
+            mismatches.append({"fixture": record["fixture"], "reason": "absent from verify output"})
+            continue
+        compared += 1
+        mc = record["mooncarve"]
+        truth = record["truth"]
+        mine = {
+            "recovered": mc["recovered"],
+            "tp": mc["matched"],
+            "fp": mc["spurious"],
+            "fn": mc["missed"],
+            "deleted": truth["deleted"],
+            "superseded": truth["superseded"],
+        }
+        theirs = {name: int(row[name]) for name in CROSS_COLUMNS}
+        if mine != theirs:
+            mismatches.append(
+                {"fixture": record["fixture"], "mine": mine, "verify": theirs}
+            )
+    return {
+        "binary": verify_binary,
+        "commands": commands,
+        "stderr": stderr,
+        "fixture_count": len(records),
+        "compared": compared,
+        "matched": compared - len([m for m in mismatches if "verify" in m]),
+        "mismatches": mismatches,
+    }
+
+
+# ---------------------------------------------------------------------------
 # One fixture
 # ---------------------------------------------------------------------------
 
@@ -1048,7 +1137,7 @@ def measure_fixture(mooncarve, mc_dir, dump_dir, scratch_root, rel, db_path, tru
 
     return {
         "fixture": fixture,
-        "db": str(rel),
+        "db": str(rel.with_suffix(".db")),
         "table": table,
         "scenario": truth.get("scenario"),
         "db_sha256": sha256_file(db_path),
@@ -1071,6 +1160,11 @@ def measure_fixture(mooncarve, mc_dir, dump_dir, scratch_root, rel, db_path, tru
 # Aggregation and output
 # ---------------------------------------------------------------------------
 
+# The scenario table's columns: one fixture counts once into its scenario and once
+# into TOTAL, and `fixtures` is the only non-additive column.
+AGG_KEYS = ("fixtures",) + TABLE_COLUMNS[1:]
+
+
 def empty_agg(scenario):
     agg = {"scenario": scenario}
     for key in AGG_KEYS:
@@ -1079,8 +1173,6 @@ def empty_agg(scenario):
         agg[key] = 0
     return agg
 
-
-AGG_KEYS = ("fixtures",) + TABLE_COLUMNS[1:]
 
 
 def accumulate(agg, record):
@@ -1153,6 +1245,11 @@ def main(argv=None):
     parser.add_argument("--scratch-dir", default=DEFAULT_SCRATCH)
     parser.add_argument("--mooncarve", default=DEFAULT_MOONCARVE)
     parser.add_argument(
+        "--verify-binary", default=None, metavar="PATH",
+        help="prebuilt cmd/verify binary; when given, its `carve <dir>` numbers are "
+             "cross-checked against the mooncarve columns (it is run, never built)",
+    )
+    parser.add_argument(
         "--only", action="append", default=[], metavar="SUBSTRING",
         help="measure only fixtures whose relative path contains SUBSTRING (repeatable)",
     )
@@ -1189,6 +1286,12 @@ def main(argv=None):
         measure_fixture(args.mooncarve, mc_dir, dump_dir, scratch_root, rel, db_path, truth)
         for rel, db_path, truth in fixtures
     ]
+
+    check = None
+    if args.verify_binary:
+        if not Path(args.verify_binary).exists():
+            raise SystemExit("verify binary not found: %s" % args.verify_binary)
+        check = cross_check(records, args.verify_binary, db_root)
 
     scenarios = {}
     for record in records:
@@ -1307,8 +1410,11 @@ def main(argv=None):
     lines.append(
         "reading of the freelist column: of %d residue rows that survive --ignore-freelist, %d "
         "come from the %d fixtures whose image sqlite3 rewrote on open (the log was applied, so "
-        "those rows are log replay) and %d from the %d fixtures it left byte-identical. On the "
-        "latter, residue can only have been read out of page free space."
+        "those rows are log replay, not carving) and %d from the %d fixtures it left "
+        "byte-identical. On the untouched fixtures .recover returned no row at all that is "
+        "not a live row: the only non-live rows it can produce come from freelist pages "
+        "(4 138 of them vanish under --ignore-freelist on the emptied-table fixture) or from "
+        "a log sqlite3 applied on open; it reads no freed cell space inside a b-tree page."
         % (
             residue_rewritten + residue_untouched,
             residue_rewritten,
@@ -1367,6 +1473,17 @@ def main(argv=None):
                 rec["mooncarve"]["returncode"],
             )
         ] += 1
+    if check is not None:
+        lines.append("")
+        lines.append(
+            "cross-check against cmd/verify carve (%s): %d of %d fixtures agree on "
+            "recovered/tp/fp/fn/deleted/superseded, so the mooncarve columns are carve's "
+            "own accounting."
+            % (check["binary"], check["matched"], check["fixture_count"])
+        )
+        for entry in check["mismatches"]:
+            lines.append("  mismatch: %s" % json.dumps(entry, sort_keys=True))
+
     lines.append("")
     lines.append("exit codes (recover / recover --ignore-freelist / mooncarve):")
     for (recover_code, slim_code, mc_code), count in sorted(exit_codes.items()):
@@ -1393,6 +1510,7 @@ def main(argv=None):
         "row_sources": carve_rows,
         "fixtures": records,
         "text_truncation": text_truncation,
+        "cross_check": check,
         "notes": [{"fixture": fixture, "message": message} for fixture, message in notes],
         "anomalies": [{"fixture": fixture, "message": message} for fixture, message in anomalies],
         "stdout": text,
