@@ -50,7 +50,8 @@ async fn is_directory(path : String) -> Bool {
 }
 
 ///|
-/// Every `.db` under `directory`, depth first, sorted at the end so two runs and
+/// Every database under `directory` — `.db` and the `.sqlite` spelling the NIST
+/// CFReDS reference set uses — depth first, sorted at the end so two runs and
 /// two machines agree on the order.
 async fn collect_databases(directory : String) -> Array[String] {
   let found : Array[String] = []
@@ -63,7 +64,7 @@ async fn collect_databases(directory : String) -> Array[String] {
     let entries = @fs.readdir(dir, sort=true) catch { _ => continue }
     for name in entries {
       let path = "\{dir}/\{name}"
-      if name.has_suffix(".db") {
+      if name.has_suffix(".db") || name.has_suffix(".sqlite") {
         found.push(path)
       } else if is_directory(path) {
         pending.push(path)

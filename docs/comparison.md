@@ -1,9 +1,10 @@
 # Comparison with the other recovery tools
 
-Four runs are published here: the generated fixtures (L1) against
+Five runs are published here: the generated fixtures (L1) against
 `sqlite3 .recover`; four tools on the same five images; five of those fixtures
-against FQLite's headless build; and the third-party SQLite Forensic Corpus (L2)
-against both mooncarve and `.recover`. Every number comes from running the tool
+against FQLite's headless build; the third-party SQLite Forensic Corpus (L2)
+against both mooncarve and `.recover`; and the NIST CFReDS reference set (L3)
+against its published answer key. Every number comes from running the tool
 on the same bytes with the same matcher, and every difference between the
 definitions is stated instead of left to the reader. Where a tool cannot be
 measured on these terms, the reason is written down and no number is quoted for
@@ -18,6 +19,7 @@ python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
 python3 tests/oracle/recover.py --db-root tests/fixtures/data --out /tmp/recover.json
 python3 tests/corpus/nemetz.py --out tests/fixtures/data/nemetz --json /tmp/nemetz.json
 python3 tests/corpus/nemetz_recover.py --out tests/fixtures/data/nemetz --json /tmp/nemetz-recover.json
+python3 tests/corpus/cfreds.py --check --out /tmp/cfreds
 # four tools on the same five images: build the two external ones first (below)
 python3 tests/oracle/s5_compare.py --fixtures tests/fixtures/data \
   --tools .internal/s5-input/tools --fqlite .internal/s5-input/fqlite-s4.json \
@@ -324,7 +326,38 @@ Reading it:
   refuses them with the same category (`Format: BadFileLength`) rather than
   reading past the declared pages.
 
-## 6 Not compared
+## 6 NIST CFReDS (L3)
+
+NIST's CFTT program publishes SQLite test sets created on real devices (Android
+SQLite 3.19.0, iOS 3.32.3) together with a ground-truth document. Ten of them are
+committed under `tests/corpus/cfreds/` — NIST works are public domain — and every
+run re-checks 10/10 SQLite MD5+SHA1 against the RTF and 20/20 files against the
+manifest, so a number here is always a number about these bytes.
+
+| set | files | truth deleted | matched | spurious | missed | live reread | what it exercises |
+|---|---|---|---|---|---|---|---|
+| SFT-01 (UTF-8 WAL, UTF-16BE PERSIST, UTF-16LE rollback) | 6 | 0 | — | 0 | 0 | 0 | header, encoding and page-size reading: nothing was deleted, so any recovered row would be a false claim; 0 recovered |
+| SFT-03 PERSIST | 2 | 100 | 0 | 0 | 100 | 0 | residue kept by the sample: 40 pages, 0 freelist pages, 1 unreachable page, 0 fragments |
+| SFT-03 WAL | 2 | 100 | 99 | 1 | 1 | 0 | uncheckpointed WAL frames of real device commits: 99 of 100 |
+| total | 10 | 400 | 198 | 2 | 202 | 0 | |
+
+- The one miss and the one spurious row are the same row. NIST's WAL list names
+  `InvoiceLineId 2144` twice, and that column is the rowid alias, so two rows
+  cannot share it; mooncarve recovers 100 rows there including
+  `InvoiceLineId 2145`, which is exactly the id the repeat would have to be.
+  Scored as published: 99 matched, 1 spurious, 1 missed. The duplicate is
+  reported as a key warning on every run instead of being silently repaired.
+- The 400 updated rows in the update lists are matched 0 times: these samples
+  keep the post-update row live and no previous version in free space. That is a
+  limit of the sample, not a claim about the tool.
+- PERSIST journals: all four samples carrying a `-journal` report
+  `journal: bad magic` — the PERSIST header is zeroed at commit, so there is
+  nothing to replay and the report says so instead of guessing.
+- `verify corpus tests/corpus/cfreds` (the sweep accepts `.sqlite` as well as
+  `.db` now): 10 databases → 10 reports, 0 refused, 0 unreadable, 0
+  nondeterministic, two runs byte-identical.
+
+## 7 Not compared
 
 - **sqlite4n6.** Its upstream exists: `SecurityRonin/sqlite-forensic` (Rust
   workspace `core` / `forensic` / `cli`, Apache-2.0, binary name `sqlite4n6`); a
@@ -342,7 +375,7 @@ Reading it:
 - Index pages, ptrmap and `WITHOUT ROWID` tables are out of scope for every tool
   row here, as recorded in `docs/decisions.md` D6.
 
-## 7 What the numbers do and do not say
+## 8 What the numbers do and do not say
 
 - The comparison is between tools, not between formats: all rows above come
   from the same bytes, with the same truth, and the matcher is one

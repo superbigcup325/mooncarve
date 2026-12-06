@@ -170,3 +170,6 @@ jobs:
           root="$(cat tests/fixtures/data/nemetz/root.txt)"
           test -d "$root"
           moon run cmd/verify -- corpus "$root"
+      - name: NIST CFReDS reference set (committed, public domain)
+        run: |
+          python3 tests/corpus/cfreds.py --check --out "$RUNNER_TEMP/cfreds"
