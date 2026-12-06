@@ -1,12 +1,13 @@
 # Comparison with the other recovery tools
 
-Three runs are published here: the generated fixtures (L1) against
-`sqlite3 .recover`; five of those fixtures against FQLite's headless build; and
-the third-party SQLite Forensic Corpus (L2) against both mooncarve and
-`.recover`. Every number comes from running the tool on the same bytes with the
-same matcher, and every difference between the definitions is stated instead of
-left to the reader. Where a tool cannot be measured on these terms, the reason is
-written down and no number is quoted for it.
+Four runs are published here: the generated fixtures (L1) against
+`sqlite3 .recover`; four tools on the same five images; five of those fixtures
+against FQLite's headless build; and the third-party SQLite Forensic Corpus (L2)
+against both mooncarve and `.recover`. Every number comes from running the tool
+on the same bytes with the same matcher, and every difference between the
+definitions is stated instead of left to the reader. Where a tool cannot be
+measured on these terms, the reason is written down and no number is quoted for
+it.
 
 Reproduce:
 
@@ -17,6 +18,10 @@ python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
 python3 tests/oracle/recover.py --db-root tests/fixtures/data --out /tmp/recover.json
 python3 tests/corpus/nemetz.py --out tests/fixtures/data/nemetz --json /tmp/nemetz.json
 python3 tests/corpus/nemetz_recover.py --out tests/fixtures/data/nemetz --json /tmp/nemetz-recover.json
+# four tools on the same five images: build the two external ones first (below)
+python3 tests/oracle/s5_compare.py --fixtures tests/fixtures/data \
+  --tools .internal/s5-input/tools --fqlite .internal/s5-input/fqlite-s4.json \
+  --out .internal/s5-evidence/oracle --require-four
 ```
 
 ## 1 The matcher all columns use
@@ -119,7 +124,74 @@ What the table says, in order of how much it matters:
   plus payload cannot separate them, which is why `cmd/verify carve` counts such
   a copy as a moved copy and drops it rather than as a deletion.
 
-## 3 FQLite 5.41 (headless) on five fixtures
+## 3 Four tools on the same five images
+
+The L1 table measures `.recover` over all 61 generated fixtures. This section
+puts four tools on the same five images — the ones FQLite was run on — so the
+rows can be read side by side at equal truth.
+
+Every tool opens a disposable copy of the image plus its sidecars; each input
+file's SHA-256 is recorded before and after the run, and one matcher (section 1)
+scores every column. No tool saw a different byte, and none of them wrote to the
+fixtures.
+
+| fixture | truth deleted | mooncarve | `.recover` | FQLite 5.41 | sqlite4n6 0.12.0 |
+|---|---|---|---|---|---|
+| `deleted/4096_utf-8_many_wal` | 369 | **369** | 0, +737 live | 5, +10 live | 365 |
+| `deleted/512_utf-8_many` | 369 | **7** | 6, +1 094 live | 7, +358 live | 6 |
+| `deleted/512_utf-8_many_freelist` | 1 106 | **1 094** | 1 094 | 1 095 | 1 095 |
+| `deleted/512_utf-8_many_journal` | 369 | **369** | 369, +737 live | 7, +358 live | 369 |
+| `edge/dupes` | 7 | **2** | 0, +13 live | 2 | 2, +1 live |
+| **matched** | **2 220** | **1 841** | 1 469 | 1 116 | 1 837 |
+| spurious | — | **0** | 0 | 731 | 10 |
+| live rows re-reported | — | **0** | 2 581 | 726 | 1 |
+| rows emitted | — | 1 841 | 4 054 | 2 573 | 1 848 |
+| lane | — | byte-exact | byte-exact | value projection | value projection |
+
+`+ n live` is live-row playback: rows a tool emitted that are live rows of the
+image, not recoveries.
+
+**What each lane proves.** mooncarve and `.recover` write serial types, so their
+payload is the `[type, value]` key of section 1 and their columns are byte-exact.
+FQLite prints values without serial types, doubles with eight decimals and blobs
+as `[BLOB-n]`; sqlite4n6 writes JSONL with rendered strings (`"NULL"`,
+`"-241.25"`), no serial type, no table and no deleted/live state (its blob values
+do carry base64 and a SHA-256). Both are therefore scored on the printable
+projection, and a match means "the projection agrees", not "the bytes agree".
+`undark` 0.7.1 is a dumper: on these images it emits 5 rows, 4 of them matching
+deleted payloads, no table and no claim; it is carried as an optional fifth seat
+because the other tools cite it.
+
+**What the row says that the separate sections cannot.**
+
+- `.recover` reaches 1 469 payload hits against mooncarve's 1 841, and 2 581 of
+  its 4 054 rows are live playback. On `4096_utf-8_many_wal` it finds 0 of 369:
+  sqlite3 checkpoints the WAL in its working copy, so it reads the
+  post-checkpoint image.
+- sqlite4n6 comes close on recall — 1 837 against 1 841 — and is the only other
+  tool that also finds the WAL's deleted rows (365 of 369). What it cannot do is
+  prove a row: no serial type, no table, and one live row re-reported on
+  `edge/dupes`.
+- FQLite's 1 116 with 731 spurious is why a bare "recovered rows" count is not a
+  measurement; its precision inside the `DELETED` lane is a different number,
+  quoted in section 4.
+- mooncarve misses 12 rows on the freelist image where FQLite and sqlite4n6 miss
+  11: one row the other two reach, this implementation does not (section 5
+  records the same shape on the third-party corpus).
+
+Reproduce: the two external tools are built from the sources kept under
+`.internal/research/prior-art/`, nothing is installed system-wide.
+
+```bash
+CARGO_HOME="$PWD/.internal/cargo-home" cargo build --release --bin sqlite4n6 \
+  --manifest-path .internal/research/prior-art/sqlite-forensic-main/Cargo.toml
+make -C .internal/research/prior-art/undark-master
+python3 tests/oracle/s5_compare.py --fixtures tests/fixtures/data \
+  --tools .internal/s5-input/tools --fqlite .internal/s5-input/fqlite-s4.json \
+  --out .internal/s5-evidence/oracle --require-four
+```
+
+## 4 FQLite 5.41 (headless) on five fixtures
 
 FQLite is a Java Swing application; its 5.41 release also ships
 `fqlite-headless-5.41.zip` with `Main-Class: fqlite.headless.Main`, so it can be
@@ -176,7 +248,7 @@ above; that is a statement about this comparison, not a general verdict on the
 tool, whose strengths (many formats, a GUI, a headless mode at all) are outside
 what this project measures.
 
-## 4 The third-party corpus (L2)
+## 5 The third-party corpus (L2)
 
 The SQLite Forensic Corpus (Nemetz, Schmitt, Freiling; FAU Erlangen-Nuremberg;
 CC0) is 141 databases with an XML answer key per file. Version 2 is a superset
@@ -252,7 +324,7 @@ Reading it:
   refuses them with the same category (`Format: BadFileLength`) rather than
   reading past the declared pages.
 
-## 5 Not compared
+## 6 Not compared
 
 - **sqlite4n6.** Its upstream exists: `SecurityRonin/sqlite-forensic` (Rust
   workspace `core` / `forensic` / `cli`, Apache-2.0, binary name `sqlite4n6`); a
@@ -270,7 +342,7 @@ Reading it:
 - Index pages, ptrmap and `WITHOUT ROWID` tables are out of scope for every tool
   row here, as recorded in `docs/decisions.md` D6.
 
-## 6 What the numbers do and do not say
+## 7 What the numbers do and do not say
 
 - The comparison is between tools, not between formats: all rows above come
   from the same bytes, with the same truth, and the matcher is one

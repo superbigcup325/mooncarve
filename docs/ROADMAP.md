@@ -407,7 +407,8 @@ comparison table landed 12-07)
 | `tests/oracle/recover.py`: same-bytes `.recover` table on all 61 generated fixtures, with `--ignore-freelist` contrast | delivered 12-07 |
 | `core/carve`: a table whose schema root page is not a table b-tree page is diagnosed and no freed or orphan page is attributed to it | delivered 12-07 (found by the anti-forensic corpus: 10 live rows were re-read as deleted) |
 | CI: `corpus` job (answer-key run plus the directory sweep) | delivered; green on `9790435` (run 47676475428) |
-| `docs/comparison.md`: `.recover`, FQLite 5.41 headless and the third-party corpus, with the limits of each column written down | delivered 12-07 |
+| `tests/oracle/s5_compare.py`: four tools (mooncarve, `.recover`, FQLite 5.41, sqlite4n6 0.12.0; `undark` as an optional fifth) on the same five images, per-tool provenance and a live-row gate | delivered 12-07 (mooncarve 1 841 matched / 0 spurious; sqlite4n6 1 837 projected / 10 spurious; `.recover` 1 469 with 2 581 live playback; FQLite 1 116 with 731 spurious) |
+| `docs/comparison.md`: `.recover`, the four-way same-image table, FQLite 5.41 headless and the third-party corpus, with the limits of each column written down | delivered 12-07 |
 
 Measured at landing (2026-12-03): 37 tests green on wasm, wasm-gc, js and native;
 49 delete fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256

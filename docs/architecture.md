@@ -203,7 +203,7 @@ the page it happened on.
 | `wal`, `journal` | double run against `sqlite3` checkpoint and journal behaviour | all green |
 | malformed input | truncation, bit flips, page-number cycles | 0 panics |
 | report | two runs byte-identical; wasm and native identical | empty diff |
-| oracle | same bytes through `sqlite3 .recover`, headless FQLite, sqlite4n6 | differences documented in [`comparison.md`](comparison.md), not hidden; sqlite4n6 was not run because no upstream is published |
+| oracle | same bytes through `sqlite3 .recover`, headless FQLite 5.41, sqlite4n6 0.12.0 and undark 0.7.1 | one matcher, two lane kinds: `.recover` and mooncarve byte-exact, FQLite and sqlite4n6 on the printable projection; per-tool provenance and a live-row gate; differences documented in [`comparison.md`](comparison.md) |
 
 ## 9 Not a layer
 
