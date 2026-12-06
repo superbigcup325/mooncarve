@@ -137,6 +137,13 @@ fn diagnostic_of(issue : @carve.CarveIssue) -> @report.Diagnostic {
         offset: None,
         message: "table \{table} has no live row, so its column count is unknown",
       }
+    RootPageNotTable(table, page) =>
+      {
+        category: "Format",
+        page: Some(page),
+        offset: None,
+        message: "table \{table} root page \{page} is not a table b-tree page; its live view is unreadable, so no freed page is attributed to it",
+      }
     ColumnMismatch(page, expected, got) =>
       {
         category: "Format",

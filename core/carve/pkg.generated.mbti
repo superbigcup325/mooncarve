@@ -24,6 +24,7 @@ pub(all) enum CarveIssue {
   IncompleteLiveMap(Int32)
   BadFreeBlocks(Int32, @page.PageError)
   UnknownSchema(String)
+  RootPageNotTable(String, Int32)
   WithoutRowid(String)
   ColumnMismatch(Int32, Int32, Int32)
   OutsideLiveExtents(Int32, Int32, Int32)

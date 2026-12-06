@@ -71,6 +71,11 @@ pub(all) enum CarveIssue {
   BadFreeBlocks(Int32, @page.PageError)
   /// The table has no live row, so its column count is unknown.
   UnknownSchema(String)
+  /// The schema's root page for this table is not a table b-tree page, so the
+  /// table's live view cannot be read. A freed or orphan page must not be
+  /// attributed to such a table: with an unreadable live view every rowid looks
+  /// absent, and an intact live row would be reported as a deletion.
+  RootPageNotTable(String, Int32)
   /// `WITHOUT ROWID` tables have no rowid and their cells are index records.
   WithoutRowid(String)
   /// Page, expected column count, decoded column count.
@@ -273,6 +278,10 @@ pub(all) struct TableRef {
 priv struct TableWork {
   name : String
   walk : @btree.TableWalk
+  /// Whether the schema's root page is a table b-tree page. A table whose root
+  /// page is something else has no live view this build can read, and its
+  /// absence of live rows is not evidence of deletion.
+  root_ok : Bool
   /// From a live row when the table has one, otherwise from its CREATE TABLE.
   column_count : Int32?
   /// Serial-type shape of a live row; the anchor for freed-page attribution.
@@ -968,6 +977,20 @@ fn carve_page_holes(
 }
 
 ///|
+/// Whether a table's root page is a table b-tree page. A schema pointer can name
+/// a page of another kind — the anti-forensic corpus does exactly that — and a
+/// table whose root is an index or an overflow page has no reachable rows, which
+/// must not be read as "every row of it was deleted".
+fn is_table_root(database : @page.Database, root : Int64) -> Bool {
+  let page = database.page(root) catch { _ => return false }
+  let layout = @page.btree_layout(page) catch { _ => return false }
+  match layout.kind {
+    InteriorTable | LeafTable => true
+    _ => false
+  }
+}
+
+///|
 /// Which table a freed page's row belongs to. The column count is the anchor and
 /// it has to be unique: an emptied table has no live row to give it a signature,
 /// so a serial-type match computed over the remaining tables says nothing about
@@ -986,6 +1009,9 @@ fn infer_table(
   let mut by_shape = 0
   let mut shape_matched = false
   for table in work {
+    if !table.root_ok {
+      continue
+    }
     match table.column_count {
       Some(columns) =>
         if columns == count {
@@ -1364,13 +1390,17 @@ pub fn carve(
     for page in walk.overflow_pages {
       result.referenced.insert(page)
     }
+    let root_ok = is_table_root(database, table.root)
+    if !root_ok {
+      result.diagnostics.push(RootPageNotTable(table.name, table.root.to_int()))
+    }
     let (column_count, signature) = if walk.rows.is_empty() {
       (column_count_from_sql(table.sql), None)
     } else {
       let live = walk.rows[0].record.values
       (Some(live.length()), Some(signature_of(live)))
     }
-    work.push({ name: table.name, walk, column_count, signature, })
+    work.push({ name: table.name, walk, root_ok, column_count, signature, })
   }
   // Fragments first: they are the weakest evidence, and a later full record of the
   // same row should win rather than be hidden behind it.
@@ -1412,7 +1442,12 @@ pub fn carve(
   carve_history(database, work, history, result, seen)
   for table in work {
     if table.walk.rows.is_empty() {
-      result.diagnostics.push(UnknownSchema(table.name))
+      // An unreadable root page is already diagnosed and has no live view to
+      // complete; a reachable table with no row really does have an unknown
+      // column count.
+      if table.root_ok {
+        result.diagnostics.push(UnknownSchema(table.name))
+      }
       continue
     }
     carve_page_holes(
