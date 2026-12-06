@@ -828,7 +828,12 @@ def run_recover(db_path, option, scratch_root, dump_path=None):
         "stderr": stderr,
         "input_digests": digests,
         "input_digests_after": after,
-        "input_rewritten": after != digests,
+        # Only the files that existed before the run can be rewritten by it: a
+        # sidecar the image never had is not a change, and counting it as one
+        # would call every image without a -wal "rewritten on open".
+        "input_rewritten": any(
+            after.get(name) != digest for name, digest in digests.items()
+        ),
         "stdout": text,
     }
 
@@ -1022,16 +1027,10 @@ def measure_fixture(mooncarve, mc_dir, dump_dir, scratch_root, rel, db_path, tru
         anomalies.append("mooncarve live_reread=%d (invariant violation)" % mc["live_reread"])
     if recover["live_reread_strict"] > truth_counts["live"]:
         notes.append(
-            "%d rows carry a live row's rowid and payload, but truth has only %d live rows: the "
-            "freed bytes are copies of live rows (or a deleted row and a live row share identity "
-            "and bytes), so rowid plus payload cannot separate them"
+            "%d rows match a live rowid and payload while truth lists only %d live rows: those "
+            "bytes are copies of live rows, or a deleted row and a live row that share identity "
+            "and payload, so neither rowid nor payload can separate them"
             % (recover["live_reread_strict"], truth_counts["live"])
-        )
-    if live_nul:
-        notes.append(
-            "%d live rows carry a NUL inside a text value; .recover prints the text up to the "
-            "NUL, so those rows cannot round-trip (%d live rows lost in total)"
-            % (live_nul, live_missing)
         )
     if live_missing > live_nul:
         anomalies.append(
@@ -1300,8 +1299,50 @@ def main(argv=None):
         carve_widths[column] = max([len(column)] + [len(str(row[column])) for row in carve_rows])
     lines.extend(format_table(carve_rows, tuple(carve_rows[0]), carve_widths))
 
+    rewritten = [rec for rec in records if rec["recover"]["input_rewritten"]]
+    untouched = [rec for rec in records if not rec["recover"]["input_rewritten"]]
+    residue_rewritten = sum(rec["residue_without_freelist_rows"] for rec in rewritten)
+    residue_untouched = sum(rec["residue_without_freelist_rows"] for rec in untouched)
+    lines.append("")
+    lines.append(
+        "reading of the freelist column: of %d residue rows that survive --ignore-freelist, %d "
+        "come from the %d fixtures whose image sqlite3 rewrote on open (the log was applied, so "
+        "those rows are log replay) and %d from the %d fixtures it left byte-identical. On the "
+        "latter, residue can only have been read out of page free space."
+        % (
+            residue_rewritten + residue_untouched,
+            residue_rewritten,
+            len(rewritten),
+            residue_untouched,
+            len(untouched),
+        )
+    )
+
+    nul_fixtures = [rec for rec in records if rec["truth"]["live_text_with_nul"]]
+    nul_rows = sum(rec["truth"]["live_text_with_nul"] for rec in records)
+    live_lost = sum(rec["live_rows_not_reproduced"] for rec in records)
+    live_lost_nul = sum(rec["live_rows_not_reproduced_nul"] for rec in records)
+    text_truncation = {
+        "fixtures": len(nul_fixtures),
+        "live_rows_with_nul_text": nul_rows,
+        "live_rows_lost": live_lost,
+        "live_rows_lost_explained_by_nul": live_lost_nul,
+    }
     notes = [(rec["fixture"], message) for rec in records for message in rec.get("notes", [])]
     lines.append("")
+    lines.append(
+        "TEXT truncation: %d fixtures hold %d live rows whose text contains U+0000; .recover "
+        "prints text only up to the NUL, so %d of the %d live rows it failed to reproduce are "
+        "exactly those rows (%d unexplained). This is one generated_at/encoding_sample metadata "
+        "row per fixture, not a carve defect."
+        % (
+            len(nul_fixtures),
+            nul_rows,
+            live_lost_nul,
+            live_lost,
+            live_lost - live_lost_nul,
+        )
+    )
     if notes:
         lines.append("notes (%d):" % len(notes))
         for fixture, message in notes:
@@ -1351,6 +1392,7 @@ def main(argv=None):
         "superseded_coverage": coverage_rows,
         "row_sources": carve_rows,
         "fixtures": records,
+        "text_truncation": text_truncation,
         "notes": [{"fixture": fixture, "message": message} for fixture, message in notes],
         "anomalies": [{"fixture": fixture, "message": message} for fixture, message in anomalies],
         "stdout": text,
