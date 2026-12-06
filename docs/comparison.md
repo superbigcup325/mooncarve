@@ -254,13 +254,19 @@ Reading it:
 
 ## 5 Not compared
 
-- **sqlite4n6.** No repository or release was found for it (GitHub repository
-  search for `sqlite4n6` returns nothing), so it was not run. The design notes
-  cite its ADR and its published numbers against the same corpus; those are not
-  reproduced here as if they were our measurements.
-- **`undark`.** Not run: it is a utility for reading and dumping SQLite files,
-  and its deletion-recovery behaviour on these fixtures is not what this table
-  asks about.
+- **sqlite4n6.** Its upstream exists: `SecurityRonin/sqlite-forensic` (Rust
+  workspace `core` / `forensic` / `cli`, Apache-2.0, binary name `sqlite4n6`); a
+  working copy is kept under `.internal/research/prior-art/` and is not part of
+  the repository. It was not run for this round — the earlier note that no
+  upstream could be found was wrong, because the repository is named
+  `sqlite-forensic` and a search for the binary's name finds nothing. A
+  same-bytes row is the first item of the next round; until it exists, the
+  numbers its own paper publishes against this corpus are cited as its
+  measurements, not ours.
+- **`undark`.** Upstream `alitrack/undark` (C); a copy is under
+  `.internal/research/prior-art/undark-master`. It is a dumper rather than a
+  deletion claim, and it was not run in this round for the same reason: a
+  same-bytes row is scheduled before any number is quoted.
 - Index pages, ptrmap and `WITHOUT ROWID` tables are out of scope for every tool
   row here, as recorded in `docs/decisions.md` D6.
 

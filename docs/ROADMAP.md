@@ -301,7 +301,9 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
   generated fixtures and both tools on the 141-file third-party corpus
   (`tests/oracle/recover.py`, `tests/corpus/nemetz.py`,
   `tests/corpus/nemetz_recover.py`), FQLite 5.41 headless on five fixtures, and
-  the reason sqlite4n6 has no row (no upstream found). Differences and the
+  the reason sqlite4n6 has no row yet (its upstream, `SecurityRonin/
+  sqlite-forensic`, was identified after these measurements; a same-bytes row is
+  the first item of the next round). Differences and the
   limits of each measurement are printed, not summarised away.
 - ~~docs: README status and comparison, architecture and roadmap current~~ —
   delivered; `comparison.md` is the new page, and the numbers in README and here
@@ -379,7 +381,7 @@ comparison table landed 12-07)
 |---|---|
 | module manifest, Apache-2.0, NOTICE, README | delivered |
 | CI: `check --deny-warn`, fmt diff, `test --target all`, interface diff | delivered |
-| CI: `decode-fixtures` and `carve-mvp` jobs | delivered (local runs; GitHub Actions not exercised yet) |
+| CI: `decode-fixtures` and `carve-mvp` jobs | delivered; GitHub Actions green on `9790435` (run 47676475428, four jobs) |
 | `core/page`: header, page kinds, page map, `free_regions`, `free_blocks` | delivered |
 | `core/record`: varint, serial types, record header, column decode, UTF-16 | delivered |
 | `core/btree`: table walk, cell extents, `cell_at`, overflow chains, `live_rowids` | delivered |
@@ -404,7 +406,7 @@ comparison table landed 12-07)
 | `tests/corpus/nemetz_recover.py`: `sqlite3 .recover` scored on the same corpus images with the same matcher | delivered 12-07 |
 | `tests/oracle/recover.py`: same-bytes `.recover` table on all 61 generated fixtures, with `--ignore-freelist` contrast | delivered 12-07 |
 | `core/carve`: a table whose schema root page is not a table b-tree page is diagnosed and no freed or orphan page is attributed to it | delivered 12-07 (found by the anti-forensic corpus: 10 live rows were re-read as deleted) |
-| CI: `corpus` job (answer-key run plus the directory sweep) | delivered (local run; GitHub Actions not exercised yet) |
+| CI: `corpus` job (answer-key run plus the directory sweep) | delivered; green on `9790435` (run 47676475428) |
 | `docs/comparison.md`: `.recover`, FQLite 5.41 headless and the third-party corpus, with the limits of each column written down | delivered 12-07 |
 
 Measured at landing (2026-12-03): 37 tests green on wasm, wasm-gc, js and native;
