@@ -145,3 +145,28 @@ jobs:
           moon run cmd/mooncarve -- report tests/fixtures/data/deleted/512_utf-8_single.db --no-timestamp -o "$RUNNER_TEMP/a.json"
           moon run cmd/mooncarve -- report tests/fixtures/data/deleted/512_utf-8_single.db --no-timestamp -o "$RUNNER_TEMP/b.json"
           cmp "$RUNNER_TEMP/a.json" "$RUNNER_TEMP/b.json"
+
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain version
+        run: |
+          moon version --all
+          moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
+      - name: Build the native entries
+        run: |
+          moon build --target native cmd/mooncarve
+          moon build --target native cmd/verify
+      - name: Third-party corpus, measured against its answer keys
+        run: |
+          python3 tests/corpus/nemetz.py --out tests/fixtures/data/nemetz --json "$RUNNER_TEMP/nemetz.json"
+      - name: Directory sweep (a report or a typed refusal, and deterministic)
+        run: |
+          root="$(cat tests/fixtures/data/nemetz/root.txt)"
+          test -d "$root"
+          moon run cmd/verify -- corpus "$root"
