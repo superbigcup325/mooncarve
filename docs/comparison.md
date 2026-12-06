@@ -75,7 +75,10 @@ What the table says, in order of how much it matters:
   `in_page` fixtures, `.recover` matched 0 of 4 104 deleted rows and mooncarve
   matched 3 617. `.recover` does not read the freeblocks inside a page; the same
   run with `--ignore-freelist` changes nothing on those fixtures (8 178 rows both
-  ways), which is the direct measurement of that.
+  ways), which is the direct measurement of that. The sharper count: of the 738
+  rows it found outside freelist pages, all 738 come from the 5 fixtures whose
+  log sqlite3 applied on open, and 0 from the 56 fixtures it left byte-identical
+  — `.recover` reads no page free space at all.
 - **Overlays are not free.** On the three `wal` fixtures `.recover` matched 0 of
   1 107: sqlite3 opens the image, applies the WAL, and therefore reports the
   post-delete state, where the rows are gone. mooncarve reads the base image and
