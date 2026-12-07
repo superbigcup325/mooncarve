@@ -33,8 +33,10 @@ web/          ─┘         ├─→ carve ──┤
                          └─→ journal ┘
 ```
 
-`freelist`, `wal`, `journal`, `btree` and `report` also read `page` and `record`
-directly; the table below, not the sketch, is authoritative.
+`wal` and `journal` take bytes and return records, so they depend on nothing but
+the standard library; `freelist` reads `page`, `btree` reads `page` and `record`,
+and `carve` reads `page`, `record`, `btree` and `freelist`. The table below, not
+the sketch, is authoritative.
 
 | Package | Responsibility | Change it absorbs | Depends on | Est. |
 |---|---|---|---|---|
@@ -43,12 +45,13 @@ directly; the table below, not the sketch, is authoritative.
 | `core/record` | varints, serial types, record header, column decode, UTF-8/UTF-16 | column-type and encoding extensions | `page` | 300 |
 | `core/btree` | table b-tree walk, cell pointer array, `live_cell_extents`, `cell_at`, overflow chains | page layout and cell variants | `page`, `record` | 450 |
 | `core/freelist` | trunk/leaf walk with cycle and bounds guards | freelist encoding versions | `page` | 150 |
-| `core/carve` | complement-first reconstruction, exact-tiling acceptance, dedupe, tier, confidence and state | reconstruction strategy (the most volatile part; hence its own layer) | `page`, `record`, `btree` | 500 |
-| `core/wal` | frames, checksums, commit boundaries, version merge | WAL format and concurrency model | `page`, `record` | 350 |
-| `core/journal` | rollback-journal header and page replay (`DELETE` mode) | journal mode differences | `page` | 180 |
-| `core/report` | evidence model, deterministic ordering, SHA-256, rebuilt `.db` | report schema, the external contract | all read-only layers | 300 |
-| `cmd/mooncarve` | arguments, file → `Source`, report to disk, exit codes | command-line habits | `core` | 200 |
-| `cmd/verify` | fixture and corpus harness, precision/recall tables | fixture format and corpus layout | `core` | 250 |
+| `core/carve` | complement-first reconstruction, exact-tiling acceptance, dedupe, tier, confidence and state | reconstruction strategy (the most volatile part; hence its own layer) | `page`, `record`, `btree`, `freelist` | 500 |
+| `core/wal` | frames, checksums, commit boundaries, version merge | WAL format and concurrency model | — (bytes in, frames out) | 350 |
+| `core/journal` | rollback-journal header and page replay (`DELETE` mode) | journal mode differences | — (bytes in, records out) | 180 |
+| `core/export` | CSV and the rebuilt `.db`: values in, text or image out | export formats, spreadsheet and rebuild conventions | `record`, `carve` | 400 |
+| `core/report` | evidence model, deterministic ordering, SHA-256, HTML | report schema, the external contract | `record`, `carve` | 300 |
+| `cmd/mooncarve` | arguments, file → `Source`, report to disk, exit codes | command-line habits | `core`, `report`, `export` | 200 |
+| `cmd/verify` | fixture and corpus harness, precision/recall tables | fixture format and corpus layout | `core` and every core layer it checks | 250 |
 | `web/` | File API → `Source`, single-threaded, download (S4) | browser APIs | `core` | 300 |
 
 Rules that keep this from rotting:
@@ -172,8 +175,13 @@ category happens once, at the entry point (D10).
 |---|---|---|---|
 | `Format` | bad header, page out of range, incoherent structure | 2 | error bar plus the partial result already parsed |
 | `Unsupported` | encrypted database, `PERSIST`/`TRUNCATE` journal, unknown page-kind combination | 3 | points at the CLI |
-| `Capacity` | browser size ceiling, memory budget | 4 | points at the CLI |
-| `Internal` | assertion failed | 70 | carries a diagnostic id |
+| `Capacity` | browser size ceiling, memory budget | not raised: the native CLI has no ceiling and reads what the filesystem gives it | refuses the file and points at the CLI |
+| `Internal` | assertion failed | 70, if a build ever raises it; the current one has no assertion that can fire on input | carries a diagnostic id |
+
+The native CLI produces 0, 1 (usage), 2 and 3. `Capacity` is the browser's
+ceiling — a measured one, see `browser-performance.md` — and there is no
+equivalent in the CLI, so no number is invented for it. A report that would not
+fit in memory fails as an allocation error rather than a typed exit.
 
 Recoverable failures are per page: record a diagnostic, keep scanning.
 Unrecoverable failures are per file: raise with what, where and why. No empty
@@ -184,7 +192,7 @@ the page it happened on.
 
 | Source of nondeterminism | Countermeasure |
 |---|---|
-| map/set iteration order | every collection is sorted before output, by `(page, offset)` or `(table, rowid)` |
+| map/set iteration order | every collection is sorted before output, by `(page, offset, table, rowid, state)` or `(table, rowid)`; the record order is a total order, not a key with ties |
 | time | a single `generated_at` field; `--no-timestamp` removes it for byte comparison |
 | floats | not used |
 | hashing | SHA-256 over the input file and over the normalized report body (sorted, timestamp removed) |
