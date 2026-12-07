@@ -102,7 +102,10 @@ fn check_span(
   len : Int32,
 ) -> Unit raise PageError {
   if offset < 0 || offset > bytes.length() || len > bytes.length() - offset {
-    raise Truncated(offset, bytes.length())
+    // The enum's contract: how many bytes were available at `offset`, and how
+    // many the read needed. Reporting the offset here made a diagnostic read
+    // like a byte count.
+    raise Truncated((bytes.length() - offset).max(0), len)
   }
 }
 

@@ -97,3 +97,19 @@ test "the allocation map tracks independent references and checks page numbers" 
     fail("page zero was accepted")
   }
 }
+
+///|
+/// `Truncated` reports available-then-required, the contract the enum documents.
+/// A short read used to report the offset in the first slot, so a diagnostic
+/// read like a byte count.
+test "a short read reports available bytes then required bytes" {
+  let short = Bytes::make(2, b'\x00')
+  guard (Ok(read_u32(short.exact_view(), 0)) catch { e => Err(e) })
+    is Err(Truncated(2, 4)) else {
+    fail("expected Truncated(available, required)")
+  }
+  guard (Ok(read_u32(short.exact_view(), 3)) catch { e => Err(e) })
+    is Err(Truncated(0, 4)) else {
+    fail("a read past the end has no bytes available")
+  }
+}
