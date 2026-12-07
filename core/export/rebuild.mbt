@@ -431,9 +431,9 @@ pub fn rebuild(
     stats.rows += rows.length()
     match build_tree(pages, stats, rows, notes, name) {
       Some(root) => {
-        let ddl = "CREATE TABLE \"" +
-          name +
-          "\"(" +
+        let ddl = "CREATE TABLE " +
+          quoted_identifier(name) +
+          "(" +
           column_list(columns, column_names.get(name)) +
           ")"
         roots.push((name, root.page, ddl))
@@ -537,6 +537,26 @@ pub fn rebuild(
 
 ///|
 /// The column list for a rebuilt table. Names come from the source DDL when it
+/// A double-quoted SQL identifier. An embedded `"` doubles, which is the only
+/// escaping SQLite's identifier quoting has. Both table and column names come
+/// from the examined image, so neither may be concatenated raw: a name holding a
+/// quote would end the identifier early and leave the schema SQL unparseable.
+fn quoted_identifier(text : String) -> String {
+  let out = StringBuilder()
+  out.write_char('"')
+  for c in text {
+    if c == '"' {
+      out.write_string("\"\"")
+    } else {
+      out.write_char(c)
+    }
+  }
+  out.write_char('"')
+  out.to_string()
+}
+
+///|
+/// The column list of a rebuilt table: the names the DDL declares when they
 /// could be read; a table whose columns are unknown falls back to `c0..cN` rather
 /// than inventing names.
 fn column_list(columns : Int32, names : Array[String]?) -> String {
@@ -550,17 +570,7 @@ fn column_list(columns : Int32, names : Array[String]?) -> String {
       None => None
     }
     match name {
-      Some(name) => {
-        out.write_string("\"")
-        for c in name {
-          if c == '"' {
-            out.write_string("\"\"")
-          } else {
-            out.write_char(c)
-          }
-        }
-        out.write_string("\"")
-      }
+      Some(name) => out.write_string(quoted_identifier(name))
       None => {
         out.write_string("c")
         out.write_string(i.to_string())

@@ -1,5 +1,11 @@
 // CSV export. One row per recovered record, with the evidence columns first so a
 // reader can sort or filter by where a row came from before looking at its data.
+//
+// The values come from the examined image, which is untrusted. A cell whose text
+// begins with `=`, `+`, `-` or `@` is a formula to Excel and LibreOffice, so a
+// deleted row holding `=cmd|'/c calc'!A1` would run when the export is opened
+// (CWE-1236). Such cells get a leading apostrophe, the usual neutraliser; the
+// JSON report keeps the exact bytes, so the CSV is the spreadsheet-facing view.
 
 ///|
 fn csv_field(text : String, out : StringBuilder) -> Unit {
@@ -24,6 +30,36 @@ fn csv_field(text : String, out : StringBuilder) -> Unit {
 }
 
 ///|
+/// Whether a spreadsheet would evaluate this cell as a formula.
+fn needs_formula_guard(text : String) -> Bool {
+  for c in text {
+    return c == '=' ||
+      c == '+' ||
+      c == '-' ||
+      c == '@' ||
+      c == '\t' ||
+      c == '\r'
+  }
+  false
+}
+
+///|
+/// One text cell: neutralised when it would otherwise be a formula, then quoted
+/// as CSV requires.
+fn csv_text(text : String, out : StringBuilder) -> Unit {
+  // The apostrophe goes inside the quoting, not before it: a bare apostrophe in
+  // front of a quoted field would leave a stray quote in the file.
+  if needs_formula_guard(text) {
+    let guarded = StringBuilder()
+    guarded.write_char('\'')
+    guarded.write_string(text)
+    csv_field(guarded.to_string(), out)
+  } else {
+    csv_field(text, out)
+  }
+}
+
+///|
 fn csv_value(value : @record.Value, out : StringBuilder) -> Unit {
   match value {
     // An empty field reads as "no value"; the JSON report is where null is
@@ -31,7 +67,7 @@ fn csv_value(value : @record.Value, out : StringBuilder) -> Unit {
     Null => ()
     Integer(n) => out.write_string(n.to_string())
     Real(d) => out.write_string(d.to_string())
-    Text(s) => csv_field(s, out)
+    Text(s) => csv_text(s, out)
     Blob(b) => out.write_string(@hex.encode(b))
   }
 }
