@@ -98,6 +98,12 @@ WAL_IMAGES = ("4096_utf-8_many", "512_utf-8_many", "4096_utf-16le_many")
 # which is what a crash between commit and journal unlink leaves behind.
 JOURNAL_IMAGES = ("512_utf-8_many", "4096_utf-16be_many")
 
+# A live b-tree page with its kind byte zeroed. Every row is still live; what is
+# gone is the ability to prove it, so the fixture's truth has no deletions and
+# the report must claim nothing. It is the negative control for the live-view
+# rule: one unreadable page must not turn its rows into "deleted".
+DAMAGED_LIVE_IMAGES = ("512_utf-8_many",)
+
 # A contiguous range of ids is the case that produces coalesced freeblocks: the
 # freed cells sit next to each other, so one slot holds several records. Deleting
 # every third row (the default scenario) never exercises that.
@@ -300,7 +306,13 @@ def journal_record(checksum_nonce, page_size, page, image):
 
 def write_journal_truth(image, directory, stem, nonce=0x33333333, sector=512):
     """Delete rows, then keep the pages as they were before the delete in a
-    journal beside the database: the state a crash after commit leaves."""
+    journal beside the database: a crash before the transaction committed.
+
+    The journal keeps a valid header, which is what makes it *hot*: SQLite
+    rolls it back the next time it opens the file, and the rows the delete
+    removed are live. (A journal left behind after a commit has its header
+    zeroed first, so it is not hot and nothing is replayed.) The truth here
+    therefore has no deleted rows: the replayed state is the pre-delete one."""
     original = Path(image).read_bytes()
     page_size = struct.unpack(">H", original[16:18])[0]
     target = directory / f"{stem}.db"
@@ -308,11 +320,10 @@ def write_journal_truth(image, directory, stem, nonce=0x33333333, sector=512):
     with closing(sqlite3.connect(target)) as db, db:
         db.execute("PRAGMA secure_delete=OFF")
         before = table_rows(db, "samples")
-        doomed = [
-            row for row in before if int(row["rowid"]) % 3 == 0 or int(row["rowid"]) < 0
-        ]
-        db.execute(f'DELETE FROM "samples" WHERE {DELETE_PREDICATE}')
+        # The replayed state is the pre-delete one, so the live view is taken
+        # here rather than after the DELETE.
         live = all_live_rows(db)
+        db.execute(f'DELETE FROM "samples" WHERE {DELETE_PREDICATE}')
     after = target.read_bytes()
     pages = min(len(original), len(after)) // page_size
     records = b""
@@ -339,7 +350,7 @@ def write_journal_truth(image, directory, stem, nonce=0x33333333, sector=512):
     return {
         "scenario": "journal",
         "table": "samples",
-        "deleted_rows": doomed,
+        "deleted_rows": [],
         "superseded_rows": [],
         "live_rows": live,
         "samples": {"page_count": pages, "journal_records": changed},
@@ -1097,6 +1108,43 @@ def oracle(db, page_size, encoding, scenario):
     }
 
 
+def write_damaged_live_truth(image, directory, stem):
+    """Zero the kind byte of one live leaf page, leaving its cells untouched.
+
+    The rows on it are still live; the point is that a tool which reads the page
+    cannot reach them, and must therefore stop asserting deletions for that table
+    rather than report live rows as residue."""
+    original = Path(image).read_bytes()
+    page_size = struct.unpack(">H", original[16:18])[0]
+    target = directory / f"{stem}.db"
+    shutil.copyfile(image, target)
+    with closing(sqlite3.connect(target)) as db:
+        # Taken before the damage: the logical content does not change.
+        live = all_live_rows(db)
+    pages = len(original) // page_size
+    damaged = 0
+    # The last leaf page with cells: a root page would take the whole table out,
+    # and the fixture is about one unreadable page inside a readable table.
+    for index in range(pages, 1, -1):
+        offset = (index - 1) * page_size
+        if original[offset] == 0x0D and struct.unpack(">H", original[offset + 3:offset + 5])[0] > 0:
+            damaged = index
+            break
+    if damaged == 0:
+        raise SystemExit(f"{image}: no live leaf page to damage")
+    raw = bytearray(original)
+    raw[(damaged - 1) * page_size] = 0x00
+    target.write_bytes(bytes(raw))
+    return {
+        "scenario": "damaged_live_page",
+        "table": "samples",
+        "deleted_rows": [],
+        "superseded_rows": [],
+        "live_rows": live,
+        "samples": {"page_count": pages, "damaged_page": damaged},
+    }
+
+
 def generate_one(path, page_size, encoding, scenario, rng):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute(f"PRAGMA page_size={page_size}")
@@ -1203,6 +1251,16 @@ def generate(out, seed):
             out / "ok" / f"{name}.db", out / "deleted", f"{name}_journal"
         )
         (out / "deleted" / f"{name}_journal.json").write_text(
+            json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+        deleted_count += 1
+
+    for name in DAMAGED_LIVE_IMAGES:
+        truth = write_damaged_live_truth(
+            out / "ok" / f"{name}.db", out / "deleted", f"{name}_damaged_live"
+        )
+        (out / "deleted" / f"{name}_damaged_live.json").write_text(
             json.dumps(truth, ensure_ascii=False, separators=(",", ":")) + "\n",
             encoding="utf-8",
         )
