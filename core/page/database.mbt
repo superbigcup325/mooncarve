@@ -18,6 +18,13 @@ pub fn open_database(bytes : Bytes) -> Database raise PageError {
   // SQLite falls back to the physical count for legacy or stale headers.
   let declared = if header.page_count != 0U &&
     header.change_counter == header.version_valid_for {
+    // The count is read as Int32 everywhere downstream. A header with the high
+    // bit set describes no possible file: reinterpreted it is negative, and
+    // `allocation_map` would size its bitmap on that number. Refuse it here, at
+    // the one place the header is trusted.
+    if header.page_count > 0x7FFFFFFFU {
+      raise BadPageCount(header.page_count, count)
+    }
     header.page_count.reinterpret_as_int()
   } else {
     count
