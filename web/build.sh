@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the browser bundle next to the page. Not a package manager: the only
-# tool it needs is the pinned MoonBit toolchain.
+# Build the browser bundle next to the page with the pinned MoonBit toolchain.
 set -euo pipefail
 export PATH="$HOME/.moon/bin:$PATH"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-case "${1:-js}" in
+mode="${1:-js}"
+case "$mode" in
   js)
     moon build --frozen --target js --release --deny-warn web
     artifact=_build/js/release/build/web/web.js
@@ -24,3 +24,9 @@ esac
 mkdir -p web/dist
 cp "$artifact" "$bundle"
 printf '%s  %s bytes\n' "$bundle" "$(wc -c < "$bundle")"
+if [[ "$mode" == wasm ]]; then
+  wrapper=web/dist/mooncarve-wasm.js
+  encoded="$(base64 < "$bundle" | tr -d '\n')"
+  printf 'globalThis.__mooncarveWasmBase64 = "%s";\n' "$encoded" > "$wrapper"
+  printf '%s  %s bytes\n' "$wrapper" "$(wc -c < "$wrapper")"
+fi

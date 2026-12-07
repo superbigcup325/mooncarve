@@ -14,7 +14,8 @@ MoonCarve reads both, and every recovered record carries where it came from.
 > self-contained HTML report with provenance. On the fixtures: 100% precision,
 > 100% recall where the evidence is a WAL or journal, 88.1% for in-page
 > deletions, 93.4% when a whole table was deleted, zero live rows re-reported.
-> The same core also runs in the browser with no upload. Measured against the
+> The same core also runs in the browser with no upload (wasm-gc build first,
+> 64 MiB of raw input; the JavaScript fallback takes 32 MiB). Measured against the
 > the third-party SQLite Forensic Corpus, the NIST CFReDS reference set and, on
 > the same bytes, against
 > `sqlite3 .recover`, FQLite 5.41, sqlite4n6 0.12.0 and undark 0.7.1 —

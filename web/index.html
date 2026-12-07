@@ -37,7 +37,7 @@ code{font:12.5px ui-monospace,Menlo,monospace;background:#eef2f6;padding:.1rem .
 <p class="tag">Recover rows deleted from a SQLite file, with provenance. The bytes are read by this page and analysed here — nothing is uploaded.</p>
 
 <div class="drop" id="drop">
-  <p><strong>Drop a database here</strong>, or <button id="pick" type="button">choose a file</button></p>
+  <p><strong>Drop a database here</strong>, or <button id="pick" type="button" disabled>choose a file</button></p>
   <p>Optional sidecars with the same name are used automatically: <code>*.db-wal</code>, <code>*.db-journal</code>.</p>
   <input id="file" type="file" multiple accept=".db,.db-wal,.db-journal,.sqlite,.sqlite3,application/octet-stream">
 </div>
@@ -46,7 +46,7 @@ code{font:12.5px ui-monospace,Menlo,monospace;background:#eef2f6;padding:.1rem .
   <button id="json" type="button" disabled>JSON report</button>
   <button id="html" type="button" disabled>HTML report</button>
   <button id="download" type="button" disabled>Download</button>
-  <span class="status" id="status">waiting for a file</span>
+  <span class="status" id="status">loading analysis bundle…</span>
 </div>
 
 <div class="panel" id="panel" hidden>
@@ -56,11 +56,11 @@ code{font:12.5px ui-monospace,Menlo,monospace;background:#eef2f6;padding:.1rem .
 </div>
 
 <footer>
-Runs the same <code>core/</code> as the CLI, compiled to JavaScript. A live row is never reported as deleted: any
+Runs the same <code>core/</code> as the CLI. A live row is never reported as deleted: any
 <code>(table, rowid)</code> still reachable is dropped before the report is built.
 </footer>
 </main>
-<script src="./dist/mooncarve.js" type="module"></script>
+<script src="./dist/mooncarve-wasm.js"></script>
 <script type="module">
 const fileInput = document.getElementById("file");
 const drop = document.getElementById("drop");
@@ -70,11 +70,37 @@ const out = document.getElementById("out");
 const htmlout = document.getElementById("htmlout");
 const titleEl = document.getElementById("paneltitle");
 const buttons = ["json", "html", "download"].map(id => document.getElementById(id));
-// The JavaScript backend analyses 16 MiB in ~12 s and 32 MiB in ~28 s on the
-// reference machine; 64 MiB does not finish in five minutes (measured
-// 2026-12-07, docs/browser-performance.md). The wasm-gc build does 64 MiB in
-// ~17 s, so the limit rises when the page loads that build instead.
-const MAX_INPUT_BYTES = 33_554_432;
+
+async function loadBackend() {
+  if (globalThis.__mooncarveWasmBase64) {
+    try {
+      const bytes = Uint8Array.from(atob(globalThis.__mooncarveWasmBase64), c => c.charCodeAt(0));
+      const { instance } = await WebAssembly.instantiate(bytes, {}, {
+        builtins: ["js-string"], importedStringConstants: "_",
+      });
+      const analyze = instance.exports.analyze;
+      if (typeof analyze !== "function") throw new Error("missing analyze export");
+      globalThis.mooncarve = { analyze };
+      return "wasm-gc";
+    } catch (error) {
+      console.warn("could not load the wasm-gc analysis bundle", error);
+    }
+  }
+  try {
+    await import("./dist/mooncarve.js");
+    if (typeof globalThis.mooncarve?.analyze !== "function") throw new Error("missing analyze export");
+    return "js";
+  } catch (error) {
+    statusEl.classList.add("err");
+    statusEl.textContent = "Could not load the analysis bundle. Serve this page over HTTP if file:// blocks JavaScript modules.";
+    throw error;
+  }
+}
+
+const backend = await loadBackend();
+document.documentElement.dataset.backend = backend;
+statusEl.textContent = "backend: " + backend;
+const MAX_INPUT_BYTES = backend === "wasm-gc" ? 67_108_864 : 33_554_432;
 
 let current = null;   // { name, base, wal, journal }
 let lastText = "";
@@ -123,7 +149,7 @@ async function accept(files) {
   const total = base.size + (wal?.size ?? 0) + (journal?.size ?? 0);
   if (total > MAX_INPUT_BYTES) {
     statusEl.classList.add("err");
-    statusEl.textContent = "Capacity: " + total.toLocaleString() + " bytes exceeds the browser limit of " +
+    statusEl.textContent = "Capacity: " + total.toLocaleString() + " bytes exceeds the " + backend + " limit of " +
       MAX_INPUT_BYTES.toLocaleString() + " bytes. Use the MoonCarve CLI: mooncarve report <database>.";
     return;
   }
@@ -151,10 +177,6 @@ async function accept(files) {
 
 async function render(kind) {
   if (!current) return;
-  if (!globalThis.mooncarve) {
-    statusEl.innerHTML = '<span class="err">the analysis bundle did not load (open this page over http, not file://)</span>';
-    return;
-  }
   statusEl.textContent = "analysing…";
   const input = current;
   await new Promise(r => setTimeout(r, 0));
@@ -208,7 +230,9 @@ globalThis.mooncarvePage = {
   json() { return render("json"); },
 };
 
-document.getElementById("pick").onclick = () => fileInput.click();
+const pick = document.getElementById("pick");
+pick.onclick = () => fileInput.click();
+pick.disabled = false;
 fileInput.onchange = () => accept(fileInput.files);
 for (const type of ["dragenter", "dragover"]) {
   drop.addEventListener(type, event => { event.preventDefault(); drop.classList.add("over"); });

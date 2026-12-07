@@ -68,10 +68,12 @@ xdg-open web/index.html # or drag the file onto the page
 ```
 
 Drop the database (and its `-wal` if it has one) on the page; the report renders
-in place and can be downloaded as JSON or HTML. The page refuses input above
-32 MiB before reading anything and names the CLI command instead — the wasm-gc
-build in `web/build.sh wasm` handles 64 MiB in 16.6 s, and the measurements and
-the reason for the two limits are in [`../browser-performance.md`](../browser-performance.md).
+in place and can be downloaded as JSON or HTML. The page loads the wasm-gc build
+when `web/build.sh wasm` has produced it (64 MiB limit, 18.5 s at 64 MiB in
+Chromium) and falls back to the JavaScript bundle otherwise (32 MiB limit,
+26.6 s at 32 MiB). Over the limit it refuses before reading a byte and names the
+CLI command. Measurements and the reason for the two limits:
+[`../browser-performance.md`](../browser-performance.md).
 
 ## What to compare afterwards
 

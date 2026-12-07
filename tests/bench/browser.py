@@ -19,7 +19,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 MIB = 1 << 20
-JS_LIMIT_BYTES = 32 * MIB  # the shipped page's limit, set from the JS measurements
+JS_LIMIT_BYTES = 32 * MIB
 PAGE = 4096
 WAL_FRAMES = 8020
 INPUTS = ROOT / ".internal/s5-input/bench"
@@ -133,12 +133,15 @@ import { pathToFileURL } from "node:url";
 
 const config = JSON.parse(readFileSync(0, "utf8"));
 const nodes = new Map();
-globalThis.document = {getElementById(id) {
-  if (!nodes.has(id)) nodes.set(id, {
-    classList: {add() {}, remove() {}}, addEventListener() {}, replaceChildren() {},
-  });
-  return nodes.get(id);
-}};
+globalThis.document = {
+  documentElement: {dataset: {}},
+  getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, {
+      classList: {add() {}, remove() {}}, addEventListener() {}, replaceChildren() {},
+    });
+    return nodes.get(id);
+  },
+};
 globalThis.FileReader = class {
   async readAsArrayBuffer(file) {
     try {
@@ -159,10 +162,12 @@ globalThis.FileReader = class {
 };
 const page = await readFile(config.page, "utf8");
 let inline = page.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
+// Node injects the selected artifact below, so skip the browser's loader.
+const loader = "await loadBackend()";
+if (!inline.includes(loader)) throw Error("page backend loader not found");
+inline = inline.replace(loader, JSON.stringify(config.backend));
 if (config.page_limit !== undefined) {
-  // Time the module at the limit a page loading that build would use: the
-  // shipped page loads the JS bundle and refuses above its own limit.
-  inline = inline.replace(/const MAX_INPUT_BYTES = [0-9_]+;/, `const MAX_INPUT_BYTES = ${config.page_limit};`);
+  inline = inline.replace(/^const MAX_INPUT_BYTES = .*;$/m, `const MAX_INPUT_BYTES = ${config.page_limit};`);
 }
 runInThisContext(inline, {filename: config.page});
 runInThisContext(config.probe, {filename: "bench-probe.js"});
@@ -303,6 +308,7 @@ class Chromium:
     def __enter__(self):
         args = [
             self.browser, "--headless=new", "--no-sandbox", "--disable-gpu",
+            "--disable-crashpad", "--disable-dev-shm-usage",
             "--allow-file-access-from-files", "--disable-background-networking",
             "--disable-component-update", "--disable-sync", "--no-first-run",
             "--no-default-browser-check", "--no-proxy-server",
@@ -334,13 +340,7 @@ class Chromium:
             self.session = self.call("Target.attachToTarget", {
                 "targetId": page["targetId"], "flatten": True,
             })["sessionId"]
-            self.call("Page.navigate", {"url": (ROOT / "web/index.html").as_uri()}, page=True)
-            for _ in range(100):
-                if self.evaluate("typeof globalThis.mooncarve?.analyze === 'function'"):
-                    self.evaluate(PROBE)
-                    return self
-                time.sleep(0.05)
-            raise RuntimeError("JS bundle did not load")
+            return self
         except Exception as error:
             self.__exit__(None, None, None)
             raise ChromiumStartupError(
@@ -400,16 +400,34 @@ class Chromium:
             raise RuntimeError(details.get("exception", {}).get("description", details["text"]))
         return result["result"].get("value")
 
+    def load_page(self, page):
+        self.call("Page.navigate", {"url": page.as_uri()}, page=True)
+        for _ in range(100):
+            backend = self.evaluate("document.documentElement?.dataset.backend")
+            if backend:
+                return backend
+            time.sleep(0.05)
+        raise RuntimeError("page did not select an analysis backend")
+
     def peak_rss_kib(self):
+        # Chromium keeps a spare renderer next to the one that serves the page,
+        # so the metric is the summed peak RSS of all renderers of this browser
+        # rather than a single process. The spare is idle and empty; the sum is
+        # what the page's analysis actually costs the browser.
         processes = self.call("SystemInfo.getProcessInfo")["processInfo"]
         renderers = [process["id"] for process in processes if process["type"] == "renderer"]
-        if len(renderers) != 1:
-            raise RuntimeError(f"expected one Chromium renderer, found {renderers}")
-        status = Path(f"/proc/{renderers[0]}/status").read_text()
-        for line in status.splitlines():
-            if line.startswith("VmHWM:"):
-                return int(line.split()[1])
-        raise RuntimeError(f"VmHWM is unavailable for renderer {renderers[0]}")
+        if not renderers:
+            raise RuntimeError("no Chromium renderer found")
+        total = 0
+        for pid in renderers:
+            status = Path(f"/proc/{pid}/status").read_text()
+            for line in status.splitlines():
+                if line.startswith("VmHWM:"):
+                    total += int(line.split()[1])
+                    break
+            else:
+                raise RuntimeError(f"VmHWM is unavailable for renderer {pid}")
+        return total
 
     def set_files(self, files):
         self.evaluate('globalThis.onBenchChange = document.getElementById("file").onchange; '
@@ -418,20 +436,6 @@ class Chromium:
         node = self.call("DOM.querySelector", {"nodeId": root, "selector": "#file"}, page=True)["nodeId"]
         self.call("DOM.setFileInputFiles", {"nodeId": node, "files": list(map(str, files))}, page=True)
         self.evaluate('document.getElementById("file").onchange = globalThis.onBenchChange')
-
-    def load_wasm(self, artifact):
-        self.evaluate(f"""(async () => {{
-          const bytes = await new Promise((resolve, reject) => {{
-            const request = new XMLHttpRequest();
-            request.open("GET", {json.dumps(artifact.as_uri())});
-            request.responseType = "arraybuffer";
-            request.onload = () => resolve(request.response);
-            request.onerror = () => reject(new Error("could not read the local wasm-gc artifact"));
-            request.send();
-          }});
-          const {{instance}} = await WebAssembly.instantiate(bytes, {{}}, {json.dumps(WASM_OPTIONS)});
-          globalThis.mooncarve = {{analyze: instance.exports.analyze}};
-        }})()""")
 
 
 def execute(browser, backend, artifact, log, *, limit=None, files=(), repeats=0, page_limit=None):
@@ -451,11 +455,22 @@ def execute(browser, backend, artifact, log, *, limit=None, files=(), repeats=0,
                 ["node", runner], log, stdin=json.dumps(config).encode(), timeout=CASE_TIMEOUT,
             ))
     with tempfile.TemporaryDirectory(prefix="mooncarve-chromium-") as tmp:
-        with Chromium(browser, Path(tmp) / "profile", log) as chrome:
+        staging = Path(tmp)
+        page = ROOT / "web/index.html"
+        if backend == "js":
+            # Exercise the JS fallback in isolation by omitting the wasm wrapper.
+            (staging / "dist").mkdir()
+            shutil.copyfile(page, staging / page.name)
+            shutil.copyfile(artifact, staging / "dist/mooncarve.js")
+            page = staging / page.name
+        with Chromium(browser, staging / "profile", log) as chrome:
+            actual = chrome.load_page(page)
+            log.write(f"Page selected backend {actual!r}, expected {backend!r}\n")
+            if actual != backend:
+                raise RuntimeError(f"page selected backend {actual!r}, expected {backend!r}")
+            chrome.evaluate(PROBE)
             if limit is not None:
                 return chrome.evaluate(f"bench.capacity({limit}, {CAPACITY_FILES})")
-            if backend == "wasm-gc":
-                chrome.load_wasm(artifact)
             chrome.set_files(files)
             result = chrome.evaluate(f"bench.run({repeats})", timeout=CASE_TIMEOUT)
             try:
@@ -520,7 +535,7 @@ def main():
         "js_limit_bytes": JS_LIMIT_BYTES,
         "capacity": [], "artifacts": {}, "cases": {}, "failures": [],
         "memory": ("Node process lifetime maxRSS (KiB)" if args.browser == "node"
-                   else "Chromium renderer lifetime VmHWM (KiB)"),
+                   else "Sum of VmHWM over this Chromium's renderer processes (KiB)"),
     }
     failures = summary["failures"]
 
@@ -558,9 +573,7 @@ def main():
         runtime_available = "js" in summary["artifacts"]
         if runtime_available:
             try:
-                # The probe exercises the shipped page, whose limit is the JS
-                # budget, not the analysis budget the wasm-gc build is measured
-                # against.
+                # Exercise the capacity guard on the JS fallback.
                 limit = JS_LIMIT_BYTES
                 summary["capacity"] = execute(args.browser, "js", artifacts["js"], log, limit=limit)
                 for case in summary["capacity"]:
