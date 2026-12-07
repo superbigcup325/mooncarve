@@ -1,0 +1,19 @@
+import {
+  "superbigcup325/mooncarve/core",
+  "superbigcup325/mooncarve/core/report",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/debug",
+}
+
+supported_targets = "wasm-gc"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "wasm-gc": {
+      "use-js-builtin-string": true,
+      "imported-string-constants": "_",
+    },
+  },
+)

@@ -70,10 +70,27 @@ const out = document.getElementById("out");
 const htmlout = document.getElementById("htmlout");
 const titleEl = document.getElementById("paneltitle");
 const buttons = ["json", "html", "download"].map(id => document.getElementById(id));
+// The JavaScript backend analyses 16 MiB in ~12 s and 32 MiB in ~28 s on the
+// reference machine; 64 MiB does not finish in five minutes (measured
+// 2026-12-07, docs/browser-performance.md). The wasm-gc build does 64 MiB in
+// ~17 s, so the limit rises when the page loads that build instead.
+const MAX_INPUT_BYTES = 33_554_432;
 
 let current = null;   // { name, base, wal, journal }
 let lastText = "";
 let lastKind = "json";
+let selection = 0;
+
+function reset() {
+  current = null;
+  lastText = "";
+  panel.hidden = true;
+  out.textContent = "";
+  htmlout.replaceChildren();
+  for (const button of buttons) button.disabled = true;
+  statusEl.classList.remove("err");
+  return ++selection;
+}
 
 function toBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -89,7 +106,7 @@ function readFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
-    reader.onload = () => resolve(toBase64(reader.result));
+    reader.onload = () => resolve(reader.result);
     reader.readAsArrayBuffer(file);
   });
 }
@@ -97,26 +114,38 @@ function readFile(file) {
 async function accept(files) {
   const list = Array.from(files);
   if (list.length === 0) return;
+  const pending = reset();
   // The database is whichever file is not a sidecar.
   const isSidecar = name => /-(wal|journal|shm)$/.test(name);
   const base = list.find(f => !isSidecar(f.name)) || list[0];
   const wal = list.find(f => f.name === base.name + "-wal");
   const journal = list.find(f => f.name === base.name + "-journal");
+  const total = base.size + (wal?.size ?? 0) + (journal?.size ?? 0);
+  if (total > MAX_INPUT_BYTES) {
+    statusEl.classList.add("err");
+    statusEl.textContent = "Capacity: " + total.toLocaleString() + " bytes exceeds the browser limit of " +
+      MAX_INPUT_BYTES.toLocaleString() + " bytes. Use the MoonCarve CLI: mooncarve report <database>.";
+    return;
+  }
   statusEl.textContent = "reading " + base.name + "…";
   try {
-    current = {
-      name: base.name,
-      base: await readFile(base),
-      wal: wal ? await readFile(wal) : "",
-      journal: journal ? await readFile(journal) : "",
-    };
+    const input = { name: base.name, base: "", wal: "", journal: "" };
+    for (const [kind, file] of [["base", base], ["wal", wal], ["journal", journal]]) {
+      if (!file) continue;
+      const buffer = await readFile(file);
+      if (pending !== selection) return;
+      input[kind] = toBase64(buffer);
+    }
+    current = input;
     const sidecars = [wal && "wal", journal && "journal"].filter(Boolean).join(" + ");
     statusEl.textContent = base.name + " · " + base.size.toLocaleString() + " bytes" +
       (sidecars ? " · sidecars: " + sidecars : "");
-    for (const button of buttons) button.disabled = false;
-    render("json");
+    buttons[0].disabled = buttons[1].disabled = false;
+    await render("json");
   } catch (error) {
-    statusEl.innerHTML = '<span class="err">could not read that file: ' + error + "</span>";
+    if (pending !== selection) return;
+    statusEl.classList.add("err");
+    statusEl.textContent = "could not read that file: " + error;
   }
 }
 
@@ -127,13 +156,16 @@ async function render(kind) {
     return;
   }
   statusEl.textContent = "analysing…";
+  const input = current;
   await new Promise(r => setTimeout(r, 0));
+  if (current !== input) return;
   const html = kind === "html";
   const started = performance.now();
   const text = globalThis.mooncarve.analyze(current.base, current.name, current.wal, current.journal, html);
   const elapsed = Math.round(performance.now() - started);
   lastText = text;
   lastKind = kind;
+  buttons[2].disabled = false;
   panel.hidden = false;
   if (text.startsWith("{\"error\"")) {
     let message = text;
@@ -167,8 +199,9 @@ async function render(kind) {
 // memory (a demo, a test, another tool) instead of going through the picker.
 globalThis.mooncarvePage = {
   show(name, base64, wal = "", journal = "") {
+    reset();
     current = { name, base: base64, wal, journal };
-    for (const button of buttons) button.disabled = false;
+    buttons[0].disabled = buttons[1].disabled = false;
     statusEl.textContent = name + " · embedded sample";
     return render("html");
   },

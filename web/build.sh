@@ -5,7 +5,22 @@ set -euo pipefail
 export PATH="$HOME/.moon/bin:$PATH"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-moon build --target js --release web
+case "${1:-js}" in
+  js)
+    moon build --frozen --target js --release --deny-warn web
+    artifact=_build/js/release/build/web/web.js
+    bundle=web/dist/mooncarve.js
+    ;;
+  wasm)
+    moon build --frozen --target wasm-gc --release --deny-warn web/wasm
+    artifact=_build/wasm-gc/release/build/web/wasm/wasm.wasm
+    bundle=web/dist/mooncarve.wasm
+    ;;
+  *)
+    printf 'usage: %s [js|wasm]\n' "$0" >&2
+    exit 2
+    ;;
+esac
 mkdir -p web/dist
-cp _build/js/release/build/web/web.js web/dist/mooncarve.js
-printf 'web/dist/mooncarve.js  %s bytes\n' "$(wc -c < web/dist/mooncarve.js)"
+cp "$artifact" "$bundle"
+printf '%s  %s bytes\n' "$bundle" "$(wc -c < "$bundle")"
