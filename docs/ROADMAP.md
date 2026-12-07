@@ -308,7 +308,10 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
 - ~~docs: README status and comparison, architecture and roadmap current~~ —
   delivered; `comparison.md` is the new page, and the numbers in README and here
   are the re-measured ones
-- demo material for the December review
+- ~~demo material for the December review~~ — delivered 2026-12-07:
+  [`demo/README.md`](demo/README.md) with the three commands and a rendered
+  report, a trimmed sample report, and `tests/demo/verify_bundle.py`, which
+  re-runs those steps and checks the packaged evidence (8/8 checks)
 
 **Prerequisites** — S3 green; Gate B holds.
 
@@ -375,7 +378,8 @@ The page → record → b-tree → freelist → carving → report → CLI chain
 There is no project without carving and the zero-live-re-read rule.
 
 ## Status, 2026-12-07 (S1–S4 landed; classifier revised 12-06; L2 corpus and the
-comparison table landed 12-07)
+comparison table landed 12-07; S5 evidence — four-way comparison, NIST CFReDS,
+wasm-gc matrix, refused freeblock experiment — landed 12-07)
 
 | Area | State |
 |---|---|

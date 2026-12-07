@@ -76,6 +76,24 @@ Layer boundaries, the `Source` port and the per-layer acceptance criteria are in
 [docs/architecture.md](docs/architecture.md); the decisions and the alternatives
 they rejected are in [docs/decisions.md](docs/decisions.md).
 
+## Try it
+
+Three commands, ten minutes, no upload: build the CLI, generate the fixtures with
+the real `sqlite3` engine, and read a report from a database with rows deleted
+inside page free space and one whose deletions are still only in its WAL.
+
+```bash
+moon build --target native cmd/mooncarve
+python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+./_build/native/debug/build/cmd/mooncarve/mooncarve.exe report \
+  tests/fixtures/data/deleted/4096_utf-8_many.db --no-timestamp -o /tmp/report.json
+```
+
+[`docs/demo/README.md`](docs/demo/README.md) walks through what to look at — why
+one record says `deleted`/`high` and another `guessed`/`low` with no rowid, what
+`overlay.wal_frames` means, and how the same analysis renders in the browser.
+A trimmed report is in [`docs/demo/sample-report.json`](docs/demo/sample-report.json).
+
 ## Build and test
 
 Requires the MoonBit toolchain `1.0.0-rc1+3c0520448`.
