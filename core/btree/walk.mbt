@@ -5,6 +5,8 @@ pub(all) enum WalkIssue {
   UnexpectedPageKind(@page.PageKind)
   RepeatedPage(Int32)
   RepeatedCell
+  /// Two cell pointers name extents that share bytes: offsets.
+  OverlappingCells(Int32, Int32)
   RepeatedRowid(Int64)
   InvalidCell(@record.RecordError)
   OverflowEarlyEnd(Int32)

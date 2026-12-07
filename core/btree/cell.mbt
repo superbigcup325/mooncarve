@@ -66,12 +66,28 @@ fn parse_cell(
     cursor += width
     total.to_int()
   }
-  let rowid = if layout.kind == InteriorTable || layout.kind == LeafTable {
-    let (key, width) = @record.decode_sqlite_varint(bytes, cursor)
-    cursor += width
-    Some(key)
-  } else {
-    None
+  // An interior cell's key is the largest rowid in its subtree. The walk does
+  // not need it: it only follows the child pointer. So a torn key costs the key
+  // and not the subtree — the leaf-page rule ("retain what is readable") applied
+  // one level up. A leaf cell's key is the row's identity, so there it stays
+  // required.
+  let mut rowid : Int64? = None
+  if layout.kind == InteriorTable || layout.kind == LeafTable {
+    let parsed : Int64? = try {
+      let (key, width) = @record.decode_sqlite_varint(bytes, cursor)
+      cursor += width
+      Some(key)
+    } catch {
+      _ => None
+    }
+    match parsed {
+      None =>
+        if layout.kind == LeafTable {
+          raise @record.Truncated(cursor, limit)
+        }
+      Some(_) => ()
+    }
+    rowid = parsed
   }
   let inline_len = local_size(total, limit, layout.kind)
   let spills = total > inline_len
@@ -92,7 +108,11 @@ fn parse_cell(
     location: {
       page: page_id,
       offset,
-      len: (cursor + consumed - offset).max(4),
+      // The extent is the bytes the cell actually occupies. A floor of 4 used
+      // to be applied here, which over-claimed a byte on the smallest leaf cell
+      // (three bytes: payload size, rowid, header length) and hid that byte from
+      // the complement the carver scans.
+      len: (cursor + consumed - offset).max(1),
     },
     left_child,
     rowid,
@@ -155,6 +175,28 @@ fn scan_page(page : @page.Page) -> ScannedPage raise @page.PageError {
       }
     }
     cells.push(cell)
+  }
+  // Two pointers whose extents share bytes mean the live map is not a partition
+  // of the page: the complement would exclude the wrong bytes, and a shifted
+  // parse can put a phantom rowid into the live set. Report it so the carver
+  // skips the page instead of carving its holes.
+  let ordered : Array[Cell] = []
+  for cell in cells {
+    ordered.push(cell)
+  }
+  ordered.sort_by_key(cell => cell.location.offset)
+  let mut i = 0
+  while i + 1 < ordered.length() {
+    let first = ordered[i].location
+    let second = ordered[i + 1].location
+    if first.offset + first.len > second.offset {
+      diagnostics.push({
+        page: page.id.to_int64(),
+        offset: Some(second.offset),
+        issue: OverlappingCells(first.offset, second.offset),
+      })
+    }
+    i += 1
   }
   { layout, cells, diagnostics, }
 }
