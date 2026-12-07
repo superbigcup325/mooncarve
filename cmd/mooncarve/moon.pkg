@@ -6,7 +6,9 @@ import {
   "superbigcup325/mooncarve/core/report",
   "superbigcup325/mooncarve/core/export",
   "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/stdio",
   "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
 }
 
