@@ -183,7 +183,15 @@ async function render(kind) {
   if (current !== input) return;
   const html = kind === "html";
   const started = performance.now();
-  const text = globalThis.mooncarve.analyze(current.base, current.name, current.wal, current.journal, html);
+  let text;
+  try {
+    text = globalThis.mooncarve.analyze(current.base, current.name, current.wal, current.journal, html);
+  } catch (err) {
+    // The binding is expected to return a typed error, but a throw here must not
+    // leave the page stuck on "analysing…" with no way back.
+    statusEl.textContent = "failed: " + (err && err.message ? err.message : String(err));
+    return;
+  }
   const elapsed = Math.round(performance.now() - started);
   lastText = text;
   lastKind = kind;

@@ -24,6 +24,17 @@ esac
 mkdir -p web/dist
 cp "$artifact" "$bundle"
 printf '%s  %s bytes\n' "$bundle" "$(wc -c < "$bundle")"
+if [[ "$mode" == js ]]; then
+  # The page loads the wasm bundle first when both are present, so a js-only
+  # rebuild would otherwise leave the old wasm pair in place and the browser
+  # would keep running the previous core with nothing to say so.
+  for stale in web/dist/mooncarve.wasm web/dist/mooncarve-wasm.js; do
+    if [[ -e "$stale" ]]; then
+      rm -- "$stale"
+      printf 'removed stale %s (js build)\n' "$stale"
+    fi
+  done
+fi
 if [[ "$mode" == wasm ]]; then
   wrapper=web/dist/mooncarve-wasm.js
   encoded="$(base64 < "$bundle" | tr -d '\n')"
