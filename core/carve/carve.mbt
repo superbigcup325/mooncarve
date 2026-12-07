@@ -78,6 +78,9 @@ pub(all) enum CarveIssue {
   RootPageNotTable(String, Int32)
   /// `WITHOUT ROWID` tables have no rowid and their cells are index records.
   WithoutRowid(String)
+  /// The live b-tree of this table could not be read whole: table, issues. Its
+  /// missing rowids are not evidence of deletion, so nothing is asserted.
+  IncompleteLiveView(String, Int32)
   /// Page, expected column count, decoded column count.
   ColumnMismatch(Int32, Int32, Int32)
   /// A candidate overlapped a live extent: the complement assumption broke.
@@ -286,6 +289,9 @@ priv struct TableWork {
   column_count : Int32?
   /// Serial-type shape of a live row; the anchor for freed-page attribution.
   signature : String?
+  /// Whether the walk read every live page. False means a rowid missing from the
+  /// walk may still be live, so no deletion may be asserted for this table.
+  complete : Bool
 }
 
 ///|
@@ -298,6 +304,10 @@ priv struct LiveEvidence {
   rowids : Set[Int64]
   payloads : Map[Int64, String]
   payload_set : Set[String]
+  /// Whether the table's b-tree walk reached every page without a diagnostic.
+  /// When it did not, a rowid missing from `rowids` may simply live on a page
+  /// that could not be read, so absence is not evidence of deletion.
+  complete : Bool
 }
 
 ///|
@@ -310,7 +320,7 @@ fn live_evidence(work : TableWork) -> LiveEvidence {
     payloads.set(row.rowid, payload)
     payload_set.insert(payload)
   }
-  { rowids, payloads, payload_set, }
+  { rowids, payloads, payload_set, complete: work.complete, }
 }
 
 ///|
@@ -350,6 +360,15 @@ fn classify_slot_record(
             "rowid_live,payload_changed,reuse_undecidable,inside_freeblock",
           )
         }
+      } else if !live.complete {
+        // The rowid is missing from a live view that could not be read whole, so
+        // absence proves nothing. Report the bytes as a guess: the identity the
+        // record needs is exactly what the unreadable page held.
+        Report(
+          Low,
+          Guessed,
+          "rowid_absent_from_live,live_view_incomplete,inside_freeblock",
+        )
       } else {
         // Medium, never High: the rowid is certain (a b-tree walk read it) but the
         // table is inferred, and a dropped table of the same shape is
@@ -498,9 +517,188 @@ pub fn tables_of(database : @page.Database) -> Array[TableRef] {
 }
 
 ///|
+/// Whether page 1 could be walked without a diagnostic. When it could not, a
+/// table may be missing from the schema, and with it every page that table
+/// reaches — pages that then look unreferenced and whose live rows look deleted.
+pub fn schema_complete(database : @page.Database) -> Bool {
+  @btree.walk_table(database, 1L).diagnostics.is_empty()
+}
+
+///|
+/// The characters of a DDL statement with `--` line comments and `/* */` blocks
+/// removed. A quoted region keeps its text: `'--'` is data, not a comment.
+fn strip_sql_comments(chars : Array[Char]) -> Array[Char] {
+  let out : Array[Char] = []
+  let mut i = 0
+  let mut in_single = false
+  let mut in_double = false
+  while i < chars.length() {
+    let c = chars[i]
+    if in_single || in_double {
+      out.push(c)
+      if (in_single && c == '\'') || (in_double && c == '"') {
+        in_single = false
+        in_double = false
+      }
+      i += 1
+      continue
+    }
+    if c == '\'' {
+      in_single = true
+      out.push(c)
+      i += 1
+      continue
+    }
+    if c == '"' {
+      in_double = true
+      out.push(c)
+      i += 1
+      continue
+    }
+    if c == '-' && i + 1 < chars.length() && chars[i + 1] == '-' {
+      i += 2
+      while i < chars.length() && chars[i] != '\n' {
+        i += 1
+      }
+      continue
+    }
+    if c == '/' && i + 1 < chars.length() && chars[i + 1] == '*' {
+      i += 2
+      while i + 1 < chars.length() && !(chars[i] == '*' && chars[i + 1] == '/') {
+        i += 1
+      }
+      i += 2
+      continue
+    }
+    out.push(c)
+    i += 1
+  }
+  out
+}
+
+///|
+/// Whether the DDL carries the `WITHOUT ROWID` table option. The option follows
+/// the column list's closing parenthesis, so it is read from the tokens after
+/// that point: the same two words appear inside defaults and check constraints of
+/// ordinary rowid tables, and a genuine option may be split across a line break.
+/// A substring match gets both of those wrong, in opposite directions.
 fn contains_without_rowid(sql : String) -> Bool {
-  let upper = sql.to_upper()
-  upper.contains("WITHOUT ROWID")
+  let raw : Array[Char] = []
+  for c in sql {
+    raw.push(c)
+  }
+  let chars = strip_sql_comments(raw)
+  // The column list opens at the first parenthesis outside a quoted identifier.
+  let mut open = -1
+  let mut in_single = false
+  let mut in_double = false
+  for i in 0..<chars.length() {
+    let c = chars[i]
+    if in_single || in_double {
+      if (in_single && c == '\'') || (in_double && c == '"') {
+        in_single = false
+        in_double = false
+      }
+      continue
+    }
+    if c == '\'' {
+      in_single = true
+      continue
+    }
+    if c == '"' {
+      in_double = true
+      continue
+    }
+    if c == '(' {
+      open = i
+      break
+    }
+  }
+  if open < 0 {
+    return false
+  }
+  // Walk to its matching close, counting nested parentheses and skipping quotes.
+  let mut depth = 0
+  in_single = false
+  in_double = false
+  let mut close = -1
+  for i in open..<chars.length() {
+    let c = chars[i]
+    if in_single || in_double {
+      if (in_single && c == '\'') || (in_double && c == '"') {
+        in_single = false
+        in_double = false
+      }
+      continue
+    }
+    if c == '\'' {
+      in_single = true
+      continue
+    }
+    if c == '"' {
+      in_double = true
+      continue
+    }
+    if c == '(' {
+      depth += 1
+      continue
+    }
+    if c == ')' {
+      depth -= 1
+      if depth == 0 {
+        close = i
+        break
+      }
+    }
+  }
+  if close < 0 {
+    return false
+  }
+  // Tokenise the table options that follow and look for the adjacent pair.
+  let words : Array[String] = []
+  let mut word = StringBuilder()
+  let mut has_word = false
+  in_single = false
+  in_double = false
+  for i in (close + 1)..<chars.length() {
+    let c = chars[i]
+    if in_single || in_double {
+      if (in_single && c == '\'') || (in_double && c == '"') {
+        in_single = false
+        in_double = false
+      }
+      continue
+    }
+    if c == '\'' {
+      in_single = true
+      continue
+    }
+    if c == '"' {
+      in_double = true
+      continue
+    }
+    if is_space(c) || c == ',' || c == ';' || c == '(' || c == ')' {
+      if has_word {
+        words.push(word.to_string().to_upper())
+        word = StringBuilder()
+        has_word = false
+      }
+      continue
+    }
+    word.write_char(c)
+    has_word = true
+  }
+  if has_word {
+    words.push(word.to_string().to_upper())
+  }
+  let mut i = 0
+  while i + 1 < words.length() {
+    if words[i] == "WITHOUT" && words[i + 1] == "ROWID" {
+      return true
+    }
+    i += 1
+  }
+  false
 }
 
 ///|
@@ -853,16 +1051,22 @@ fn carve_slot(
   for offset_record in tiling.records {
     let (offset, record) = offset_record
     match classify_slot_record(live, None, record.values) {
-      LiveCopy => {
-        result.stats.live_copy_rejected += 1
-        continue
-      }
+      // Unreachable from this pass: a page hole has no rowid, and `LiveCopy` is
+      // only returned for a record that has one. The freed-page and history
+      // passes, which do have rowids, are where `live_copy_rejected` moves.
+      LiveCopy => continue
       LivePayload => {
         result.stats.live_payload_rejected += 1
         continue
       }
       Report(confidence, state, basis) => {
-        let len = slot_end - offset
+        // The record's own length, not the rest of the slot: a slot can hold
+        // several records, and a provenance span that covers all of them
+        // overstates where this row's bytes are.
+        let len = match @record.record_length(bytes[offset:slot_end]) {
+          Some(length) => length
+          None => slot_end - offset
+        }
         let provenance : Provenance = { page: page_id, offset, len, }
         if merge_seen(seen, result, table, None, record.values, provenance) {
           continue
@@ -892,6 +1096,13 @@ fn carve_page_holes(
   result : CarveResult,
   seen : Seen,
 ) -> Unit {
+  if !work.complete {
+    // Nothing is carved from a table whose live view is incomplete. The bytes
+    // are still there, but every one of them could be a live row the walk could
+    // not reach, and a guessed record that duplicates a live row is a false
+    // positive the live-row gate is right to reject.
+    return
+  }
   let pages : Array[Int32] = []
   for id in work.walk.btree_pages {
     pages.push(id)
@@ -1009,7 +1220,9 @@ fn infer_table(
   let mut by_shape = 0
   let mut shape_matched = false
   for table in work {
-    if !table.root_ok {
+    // A table whose live b-tree could not be read whole cannot be told apart
+    // from its own residue: every rowid on the unreadable page looks absent.
+    if !table.root_ok || !table.complete {
       continue
     }
     match table.column_count {
@@ -1111,7 +1324,11 @@ fn carve_freed_like_page(
           Superseded =>
             "\{source},rowid_live,payload_changed,cell_intact,rowid_from_cell_header,reuse_undecidable,\{inference}"
           _ =>
-            "\{source},rowid_absent_from_live,cell_intact,rowid_from_cell_header,\{inference}"
+            if live.complete {
+              "\{source},rowid_absent_from_live,cell_intact,rowid_from_cell_header,\{inference}"
+            } else {
+              "\{source},rowid_absent_from_live,live_view_incomplete,cell_intact,rowid_from_cell_header,\{inference}"
+            }
         }
         // A freed page names no table: attribution is inference, whether from a
         // unique serial-type signature or from a unique column count, and a
@@ -1121,7 +1338,7 @@ fn carve_freed_like_page(
         // certain table *and* a certain rowid, and no residue in a page has both:
         // a page hole has the table and not the row, a freed page the row and not
         // the table.
-        let report_confidence = Medium
+        let report_confidence = if live.complete { Medium } else { Low }
         let provenance : Provenance = {
           page: row.cell.page,
           offset: row.cell.offset,
@@ -1294,6 +1511,10 @@ fn carve_history(
       let state = if live {
         result.stats.superseded_records += 1
         Superseded
+      } else if !table.complete {
+        // An absent rowid from a live view that could not be read whole proves
+        // nothing about this row.
+        Guessed
       } else {
         Deleted
       }
@@ -1316,10 +1537,16 @@ fn carve_history(
         table: table.name,
         rowid: Some(rowid),
         tier: Full,
-        confidence: Medium,
+        confidence: if state == Guessed {
+          Low
+        } else {
+          Medium
+        },
         state,
         basis: if state == Superseded {
           "\{image.source}_superseded,cell_intact,rowid_from_cell_header,reuse_undecidable,table_inferred"
+        } else if state == Guessed {
+          "\{image.source},rowid_absent_from_live,live_view_incomplete,cell_intact,rowid_from_cell_header,table_inferred"
         } else {
           "\{image.source}_deleted,cell_intact,rowid_from_cell_header,table_inferred"
         },
@@ -1373,6 +1600,7 @@ pub fn carve(
     },
     referenced: Set([]),
   }
+  let schema_ok = schema_complete(database)
   let work : Array[TableWork] = []
   for table in tables_of(database) {
     result.schema.push(table)
@@ -1400,24 +1628,48 @@ pub fn carve(
       let live = walk.rows[0].record.values
       (Some(live.length()), Some(signature_of(live)))
     }
-    work.push({ name: table.name, walk, root_ok, column_count, signature, })
+    // A schema page that could not be read whole may have hidden a table, and
+    // with it every page that table reaches: those pages then look unreferenced
+    // and their live rows look deleted. No table's live view is trustworthy in
+    // that case, so none of them may assert a deletion.
+    let complete = root_ok && walk.diagnostics.is_empty() && schema_ok
+    if !complete {
+      result.diagnostics.push(
+        IncompleteLiveView(table.name, walk.diagnostics.length()),
+      )
+    }
+    work.push({
+      name: table.name,
+      walk,
+      root_ok,
+      column_count,
+      signature,
+      complete,
+    })
   }
   // Fragments first: they are the weakest evidence, and a later full record of the
   // same row should win rather than be hidden behind it.
   let fragment_seen : Set[String] = Set([])
   for table in work {
+    if !table.complete {
+      continue
+    }
     for row in table.walk.partial {
       let key = "\{table.name}\u{1}\{row.rowid.to_string()}"
       if fragment_seen.contains(key) {
         continue
       }
       fragment_seen.insert(key)
+      // These rows come from live leaf cells: the walk read the cell header and
+      // the inline prefix, and only the overflow tail was unreadable. The row is
+      // therefore still live, and calling it deleted would be a deletion claim
+      // about a row nothing deleted.
       result.fragments.push({
         table: table.name,
         rowid: Some(row.rowid),
         tier: Fragment,
         confidence: Low,
-        state: Deleted,
+        state: Current,
         basis: "inline_prefix,overflow_unreadable,\{row.values.length()}/\{row.declared}_columns",
         provenance: [
           { page: row.cell.page, offset: row.cell.offset, len: row.cell.len, },
@@ -1458,11 +1710,57 @@ pub fn carve(
       seen,
     )
   }
-  result.records.sort_by_key(record => {
-    let first = record.provenance[0]
-    (first.page.to_int64() << 32) | first.offset.to_int64()
-  })
+  result.records.sort_by(compare_records)
+  result.fragments.sort_by(compare_records)
   result
+}
+
+///|
+/// A total order over recovered records: where the bytes sit, then the identity
+/// that separates two records of the same slot (a base image and a history image
+/// can share a page and offset), then the state and basis. `sort_by_key` on
+/// (page, offset) left ties to an unstable sort, so two records in one slot had
+/// no defined order.
+fn compare_records(a : CarvedRecord, b : CarvedRecord) -> Int32 {
+  let pa = a.provenance[0]
+  let pb = b.provenance[0]
+  let by_page = pa.page.compare(pb.page)
+  if by_page != 0 {
+    return by_page
+  }
+  let by_offset = pa.offset.compare(pb.offset)
+  if by_offset != 0 {
+    return by_offset
+  }
+  let by_table = a.table.compare(b.table)
+  if by_table != 0 {
+    return by_table
+  }
+  let by_rowid = match (a.rowid, b.rowid) {
+    (Some(x), Some(y)) => x.compare(y)
+    (Some(_), None) => -1
+    (None, Some(_)) => 1
+    (None, None) => 0
+  }
+  if by_rowid != 0 {
+    return by_rowid
+  }
+  let by_state = state_rank(a.state).compare(state_rank(b.state))
+  if by_state != 0 {
+    return by_state
+  }
+  a.basis.compare(b.basis)
+}
+
+///|
+fn state_rank(state : RecordState) -> Int32 {
+  match state {
+    Current => 0
+    Superseded => 1
+    Deleted => 2
+    Guessed => 3
+    RowidReused => 4
+  }
 }
 
 ///|

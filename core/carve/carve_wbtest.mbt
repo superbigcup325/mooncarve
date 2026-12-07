@@ -10,7 +10,7 @@ fn live_for_classification() -> LiveEvidence {
   payloads.set(7L, kept)
   let payload_set : Set[String] = Set([])
   payload_set.insert(kept)
-  { rowids, payloads, payload_set, }
+  { rowids, payloads, payload_set, complete: true, }
 }
 
 ///|
@@ -62,4 +62,109 @@ test "classification follows live evidence, not the complement alone" {
       )
     _ => fail("rowid-less record with no live payload must be guessed at Low")
   }
+}
+
+///|
+/// `WITHOUT ROWID` is a table option that follows the column list. The same two
+/// words appear in defaults and check constraints of ordinary tables, and a
+/// genuine option may be split across a line break, so it is decided on tokens
+/// after the closing parenthesis rather than on a substring.
+test "the without-rowid option is read as a table option" {
+  assert_false(contains_without_rowid("CREATE TABLE t(a, b TEXT)"))
+  assert_true(contains_without_rowid("CREATE TABLE t(a, b) WITHOUT ROWID"))
+  assert_true(contains_without_rowid("CREATE TABLE t(a, b) without rowid"))
+  assert_true(contains_without_rowid("CREATE TABLE t(a, b) WITHOUT\n  ROWID"))
+  assert_true(contains_without_rowid("CREATE TABLE t(a) WITHOUT ROWID, STRICT"))
+}
+
+///|
+test "the words inside a column definition are not the option" {
+  // A default or a check constraint may hold the same words in an ordinary
+  // rowid table. Reading them as the option skips the table and its live rows
+  // get carved as orphan pages under another table's name.
+  assert_false(
+    contains_without_rowid("CREATE TABLE t(a, b TEXT DEFAULT 'without rowid')"),
+  )
+  assert_false(
+    contains_without_rowid("CREATE TABLE t(a CHECK (a <> 'without rowid'))"),
+  )
+  // A column named `without` of type `rowid` is legal too.
+  assert_false(contains_without_rowid("CREATE TABLE t(without rowid)"))
+  // A quoted identifier must not be mistaken for the option either.
+  assert_false(contains_without_rowid("CREATE TABLE t(a) -- WITHOUT ROWID\n"))
+}
+
+///|
+/// Live evidence for a table whose b-tree walk reported a page it could not read.
+fn incomplete_live() -> LiveEvidence {
+  let rowids : Set[Int64] = Set([])
+  let payloads : Map[Int64, String] = Map([])
+  let payload_set : Set[String] = Set([])
+  { rowids, payloads, payload_set, complete: false, }
+}
+
+///|
+test "an incomplete live view never yields a deletion claim" {
+  // One unreadable page takes its rowids out of the live set, so every row on it
+  // looks absent. The bytes are still evidence, but the identity is not: the
+  // record is guessed at Low, never asserted as a deletion.
+  let live = incomplete_live()
+  match classify_slot_record(live, Some(8L), [Null, Text("gone")]) {
+    Report(Low, Guessed, basis) =>
+      inspect(
+        basis,
+        content="rowid_absent_from_live,live_view_incomplete,inside_freeblock",
+      )
+    _ => fail("an incomplete live view must not assert a deletion")
+  }
+  // A rowid that is live still decides: superseded is a statement about the live
+  // row, and an incomplete view cannot make it wrong.
+  let live_kept = live_for_classification()
+  match classify_slot_record(live_kept, Some(7L), [Null, Text("old")]) {
+    Report(Medium, Superseded, _) => ()
+    _ => fail("a live rowid must still be superseded")
+  }
+}
+
+///|
+/// A record at a chosen slot and identity, for the ordering tests.
+fn record_at(
+  table : String,
+  rowid : Int64,
+  state : RecordState,
+  page : Int32,
+  offset : Int32,
+) -> CarvedRecord {
+  {
+    table,
+    rowid: Some(rowid),
+    tier: Full,
+    confidence: Low,
+    state,
+    basis: "test",
+    provenance: [{ page, offset, len: 4, }],
+    columns: [],
+  }
+}
+
+///|
+test "records sharing a slot still have one order" {
+  // A base image and a history image can report the same page and offset. The
+  // key used to be (page, offset) alone, so their order fell to an unstable
+  // sort; the comparison now continues through table, rowid and state.
+  let a = record_at("a", 1L, Deleted, 3, 100)
+  let b = record_at("b", 1L, Deleted, 3, 100)
+  assert_true(compare_records(a, b) < 0)
+  assert_true(compare_records(b, a) > 0)
+  assert_eq(compare_records(a, a), 0)
+  // A smaller page orders first whatever the identity.
+  assert_true(compare_records(record_at("z", 9L, Deleted, 2, 500), a) < 0)
+  // Same page and offset, same table: the rowid decides.
+  assert_true(
+    compare_records(
+      record_at("a", 1L, Deleted, 3, 100),
+      record_at("a", 2L, Deleted, 3, 100),
+    ) <
+    0,
+  )
 }

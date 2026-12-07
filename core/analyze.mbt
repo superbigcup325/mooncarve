@@ -172,6 +172,13 @@ fn diagnostic_of(issue : @carve.CarveIssue) -> @report.Diagnostic {
         offset: None,
         message: "table \{table} is WITHOUT ROWID; its cells are index records and are not carved",
       }
+    IncompleteLiveView(table, issues) =>
+      {
+        category: "Format",
+        page: None,
+        offset: None,
+        message: "table \{table} live b-tree could not be read whole (\{issues} issue(s)); a rowid missing from it is not evidence of deletion, so its residues are guessed, never deleted",
+      }
     AmbiguousTable(page, by_shape, by_count) =>
       {
         category: "Unsupported",

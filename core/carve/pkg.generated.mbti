@@ -13,6 +13,8 @@ pub fn carve(@page.Database, Array[HistoryImage]) -> CarveResult
 
 pub fn column_names(String) -> Array[String]
 
+pub fn schema_complete(@page.Database) -> Bool
+
 pub fn tables_of(@page.Database) -> Array[TableRef]
 
 // Errors
@@ -26,6 +28,7 @@ pub(all) enum CarveIssue {
   UnknownSchema(String)
   RootPageNotTable(String, Int32)
   WithoutRowid(String)
+  IncompleteLiveView(String, Int32)
   ColumnMismatch(Int32, Int32, Int32)
   OutsideLiveExtents(Int32, Int32, Int32)
   AmbiguousSlot(Int32, Int32, Int32)
