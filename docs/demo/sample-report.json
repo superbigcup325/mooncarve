@@ -15,14 +15,14 @@
     "overflow": 0,
     "freelist_trunk": 0,
     "freelist_leaf": 0,
-    "orphan": 1
+    "orphan": 0
   },
   "carve": {
     "tables": 2,
     "pages_scanned": 75,
     "blocks_seen": 443,
-    "blocks_accepted": 368,
-    "blocks_rejected": 75,
+    "blocks_accepted": 326,
+    "blocks_rejected": 117,
     "freed_pages_scanned": 0,
     "freed_records": 0,
     "orphan_pages_scanned": 0,
@@ -43,7 +43,7 @@
     "base_images_replaced": 0
   },
   "diagnostics": [],
-  "recovered_total": 368,
+  "recovered_total": 326,
   "recovered_first_records": [
     {
       "table": "samples",
@@ -51,12 +51,12 @@
       "tier": "full",
       "confidence": "low",
       "state": "guessed",
-      "basis": "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock,header_length_rebuilt=17",
+      "basis": "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock",
       "provenance": [
         {
           "page": 4,
-          "offset": 733,
-          "len": 251
+          "offset": 4041,
+          "len": 55
         }
       ],
       "columns": [
@@ -104,15 +104,15 @@
         ],
         [
           "real",
-          "c02a800000000000"
+          "bfd0000000000000"
         ],
         [
           "text",
-          "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+          ""
         ],
         [
           "blob",
-          "409b38c6f35ada4f9b5021f38696c1534a3a9f482105cdf479514263220bed0eced7c726ee29d382b69a4bc04be4ace9a82b42b24886a18946795a34592d9e1a7766a9c2f1b2bcf8260fa0104c30f1c2214e630028e2bd072f26f96200e11579c3"
+          ""
         ]
       ]
     },
@@ -122,11 +122,11 @@
       "tier": "full",
       "confidence": "low",
       "state": "guessed",
-      "basis": "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock,header_length_rebuilt=17",
+      "basis": "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock",
       "provenance": [
         {
-          "page": 4,
-          "offset": 1495,
+          "page": 12,
+          "offset": 793,
           "len": 251
         }
       ],
@@ -175,7 +175,78 @@
         ],
         [
           "real",
-          "c024800000000000"
+          "c060a80000000000"
+        ],
+        [
+          "text",
+          "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        ],
+        [
+          "blob",
+          "be0c0ca4535962261e0f75fd3ee1c2d37fdafadf7af2670a51c193de8d6fc87c6dda4da844558d4d494ef001c70dac7da2bfe6b49d90932fc96993d995b3fc2d5110b103ac1484f4305e4fbc26fdf8e4a3024054aade3a29b77c54b436b7b00c17"
+        ]
+      ]
+    },
+    {
+      "table": "samples",
+      "rowid": null,
+      "tier": "full",
+      "confidence": "low",
+      "state": "guessed",
+      "basis": "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock",
+      "provenance": [
+        {
+          "page": 12,
+          "offset": 1558,
+          "len": 251
+        }
+      ],
+      "columns": [
+        [
+          "null"
+        ],
+        [
+          "null"
+        ],
+        [
+          "integer",
+          "0"
+        ],
+        [
+          "integer",
+          "1"
+        ],
+        [
+          "integer",
+          "-100"
+        ],
+        [
+          "integer",
+          "-256"
+        ],
+        [
+          "integer",
+          "-65536"
+        ],
+        [
+          "integer",
+          "-16777216"
+        ],
+        [
+          "integer",
+          "-4294967296"
+        ],
+        [
+          "integer",
+          "-9223372036854775808"
+        ],
+        [
+          "integer",
+          "9223372036854775807"
+        ],
+        [
+          "real",
+          "c060480000000000"
         ],
         [
           "text",
@@ -183,78 +254,7 @@
         ],
         [
           "blob",
-          "55669397c6dd64d660e7f6bfac50f62b281caef8b9d736c1c17cdf1a9ccaac6c8f94a7f03cc9d9cd059329f9ed3930c53b350f5413a07a3a18e4e30941e24029a6e50e4b0320e12a98238caf6337ddf9fa35a7fd74d70d4f007b0011735701eec6"
-        ]
-      ]
-    },
-    {
-      "table": "samples",
-      "rowid": null,
-      "tier": "full",
-      "confidence": "low",
-      "state": "guessed",
-      "basis": "rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,inside_freeblock,header_length_rebuilt=17",
-      "provenance": [
-        {
-          "page": 4,
-          "offset": 2257,
-          "len": 251
-        }
-      ],
-      "columns": [
-        [
-          "null"
-        ],
-        [
-          "null"
-        ],
-        [
-          "integer",
-          "0"
-        ],
-        [
-          "integer",
-          "1"
-        ],
-        [
-          "integer",
-          "-100"
-        ],
-        [
-          "integer",
-          "-256"
-        ],
-        [
-          "integer",
-          "-65536"
-        ],
-        [
-          "integer",
-          "-16777216"
-        ],
-        [
-          "integer",
-          "-4294967296"
-        ],
-        [
-          "integer",
-          "-9223372036854775808"
-        ],
-        [
-          "integer",
-          "9223372036854775807"
-        ],
-        [
-          "real",
-          "c01d000000000000"
-        ],
-        [
-          "text",
-          "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
-        ],
-        [
-          "blob",
-          "e32a14a07b3921a35d3118d596bfcd4a4923ae61dba1b85dd2426cf2340f05567699fedd751277b04b2611a0d4dc9ab3137de898f5971dd2882dc482b36dbcd0fde6ff5e4233818e95ace8fd4b1070da12ca0e80cfdf4ea6a36e805e4f41d97bd1"
+          "186d6915938069b2528b4ab722d9910cfc14027b10ee954fea2265a1c453badbc137b6a746607d1a4956682ef8e4eaa865eba9b6b6d6e4fec8be45ebf708f0f6c14c93266c1ac58042fd8a3dbab2f65fc2569678cb435e7fea5fc58a6f43145d81"
         ]
       ]
     }
@@ -262,6 +262,8 @@
   "tables": [
     {
       "name": "samples",
+      "root": 2,
+      "without_rowid": false,
       "columns": [
         "id",
         "missing",
@@ -281,6 +283,8 @@
     },
     {
       "name": "metadata",
+      "root": 3,
+      "without_rowid": false,
       "columns": [
         "generated_at",
         "encoding_sample"

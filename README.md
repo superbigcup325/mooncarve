@@ -91,8 +91,9 @@ python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
 ```
 
 [`docs/demo/README.md`](docs/demo/README.md) walks through what to look at — why
-one record says `deleted`/`high` and another `guessed`/`low` with no rowid, what
-`overlay.wal_frames` means, and how the same analysis renders in the browser.
+the in-page records say `guessed`/`low` with no rowid while a freed page's say
+`deleted`/`medium`, what `overlay.wal_frames` means, and how the same analysis
+renders in the browser.
 A trimmed report is in [`docs/demo/sample-report.json`](docs/demo/sample-report.json).
 
 ## Build and test

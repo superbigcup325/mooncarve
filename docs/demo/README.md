@@ -28,15 +28,20 @@ seed every published number uses.
 
 Read `recovered[0]` first: it carries `table`, `state`, `confidence`,
 `provenance` (`page`, `offset`, `len`) and `basis`. On this fixture the rows sit
-in page free space, so `state` is `deleted` and `confidence` is `high` — the
-bytes are a deleted row of a table the live b-tree still defines.
-
-Compare that with a page-hole record: `state: "guessed"` and `confidence: "low"`,
-with `rowid: null` and a `basis` of
+in page free space, and the freeblock header overwrote each cell's payload-size
+and rowid varints — so every record comes back `state: "guessed"`,
+`confidence: "low"`, `rowid: null`, with a `basis` of
 `rowid_lost,payload_absent_from_live,delete_or_superseded_undecidable,…`. That
 is the project's non-negotiable in one field: a slot whose rowid byte was eaten
-by a freeblock header supports "bytes that look like a row", not "a deleted row",
-and the report says which it is.
+supports "bytes that look like a row", not "a deleted row", and the report says
+which it is.
+
+`deleted` needs an identity the page can vouch for, and that appears elsewhere:
+a freed page keeps its cell pointer array and its cells, so its rows come back
+`state: "deleted"`, `confidence: "medium"` with `rowid` set — medium and never
+high, because the table is inferred from the row's shape rather than named by a
+reachable b-tree. There is no `high` state in the current build; the confidence
+field distinguishes medium from low, not high from medium.
 
 ## 3. Deletions only in the WAL
 

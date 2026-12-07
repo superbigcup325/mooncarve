@@ -25,8 +25,12 @@ is — deleted row, an update's previous version, or a moved copy — is in
    live view, not against the slot's own bytes: a rowid that survives a b-tree
    walk is `superseded` when that row is live with another payload and `deleted`
    only when it is absent; a page-hole record has no identity the page can vouch
-   for, so it is `guessed`/low and never a deletion claim. Asserted by
-   `cmd/verify carve`, which exits non-zero on any identity-aware `live_reread`.
+   for, so it is `guessed`/low and never a deletion claim. A table whose live
+   b-tree cannot be walked whole is not carved at all (D21): with a partial live
+   view every rowid on the missing page looks absent, so the residue holding one
+   of them would come back as a deletion claim. Asserted by `cmd/verify carve`,
+   which exits non-zero on any identity-aware `live_reread`, and by the
+   `damaged_live_page` fixture whose truth has no deletions.
 3. **Two runs, one report.** Sets are sorted before output; the timestamp is one
    field and `--no-timestamp` removes it; CI diffs two runs.
 4. **No C dependency, no libsqlite3.** Linking the real engine hides exactly the
