@@ -57,6 +57,45 @@ jobs:
           moon info
           git diff --exit-code
 
+  entries:
+    # "The same analysis in both entries" is a promise in README and ROADMAP. It
+    # was only checked by a manual harness, so nothing failed when it broke. This
+    # runs the browser bundle under node and compares its report with the native
+    # CLI's, byte for byte, on fixtures with a WAL and a journal as well.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+      - name: Verify toolchain version
+        run: |
+          moon version --all
+          moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
+      - name: Generate fixtures
+        run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+      - name: Build both entries
+        run: |
+          moon build --target native cmd/mooncarve
+          bash web/build.sh js
+      - name: The browser bundle and the CLI produce the same report
+        run: |
+          work="$RUNNER_TEMP/entries"
+          mkdir -p "$work"
+          native="$PWD/_build/native/debug/build/cmd/mooncarve/mooncarve.exe"
+          for name in 4096_utf-8_many 512_utf-8_many_freelist; do
+            for suffix in "" "-wal" "-journal"; do
+              if [ -e "tests/fixtures/data/deleted/$name.db$suffix" ]; then
+                cp "tests/fixtures/data/deleted/$name.db$suffix" "$work/"
+              fi
+            done
+            ( cd "$work" && "$native" report "$name.db" --no-timestamp -o "$name.native.json" )
+            node tests/demo/parity.cjs web/dist/mooncarve.js "$work/$name.db" > "$work/$name.js.json"
+            cmp "$work/$name.native.json" "$work/$name.js.json"
+            printf '%s  both entries agree\n' "$name"
+          done
+
   decode-fixtures:
     runs-on: ubuntu-latest
     steps:
