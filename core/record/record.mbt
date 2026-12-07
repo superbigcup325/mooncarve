@@ -25,22 +25,16 @@ pub(all) suberror RecordError {
 }
 
 ///|
-/// Compatibility entry point. Its nine-byte result uses the original
-/// layout of this API. On-disk consumers use decode_sqlite_varint.
+/// Compatibility entry point over `Bytes`. It decodes exactly what
+/// `decode_sqlite_varint` decodes. An earlier version rotated the nine-byte
+/// result into its own layout, which made a negative rowid come back as an
+/// unrelated 57-bit number and made a nine-byte varint disagree with the file
+/// it was read from; no caller used it and the file format has one layout.
 pub fn decode_varint(
   bytes : Bytes,
   offset : Int32,
 ) -> (Int64, Int32) raise RecordError {
-  let (value, width) = decode_sqlite_varint(bytes, offset)
-  if width == 9 {
-    (
-      (value.reinterpret_as_uint64() >> 8).reinterpret_as_int64() |
-      (value << 56),
-      width,
-    )
-  } else {
-    (value, width)
-  }
+  decode_sqlite_varint(bytes, offset)
 }
 
 ///|
@@ -57,7 +51,8 @@ pub fn decode_sqlite_varint(
   let mut i = 0
   while i < 9 {
     if i >= n - offset {
-      raise Truncated(n, n)
+      // Offset where the varint ran out, and the available length.
+      raise Truncated(offset + i, n)
     }
     let idx = offset + i
     let b = bytes[idx].to_int()

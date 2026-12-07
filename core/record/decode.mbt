@@ -178,15 +178,24 @@ pub fn body_size(serial : SerialType) -> Int32 {
 /// Record length and column count from the header alone: no values are decoded, so
 /// a caller can reject a candidate reading without paying for a full decode.
 pub fn record_shape(bytes : BytesView) -> (Int32, Int32)? {
+  shape_of(bytes)
+}
+
+///|
+/// The one place the header's declared length is summed. The accumulation is in
+/// Int64: a forged header can declare a hundred two-gigabyte columns, and an
+/// Int32 sum wraps negative — a negative length then passes the bound check and
+/// the caller tiles a slot with a nonsense size.
+fn shape_of(bytes : BytesView) -> (Int32, Int32)? {
   let header = decode_record_header(bytes) catch { _ => return None }
-  let mut total = header.len
+  let mut total = header.len.to_int64()
   for serial in header.columns {
-    total += body_size(serial)
+    total += body_size(serial).to_int64()
   }
-  if total > bytes.length() {
+  if total > bytes.length().to_int64() || total > 0x7FFFFFFFL {
     return None
   }
-  Some((total, header.columns.length()))
+  Some((total.to_int(), header.columns.length()))
 }
 
 ///|
@@ -194,15 +203,10 @@ pub fn record_shape(bytes : BytesView) -> (Int32, Int32)? {
 /// this to walk a freed slot record by record: with the length known from the
 /// record's own header, a slot can only be tiled in one way per start offset.
 pub fn record_length(bytes : BytesView) -> Int32? {
-  let header = decode_record_header(bytes) catch { _ => return None }
-  let mut total = header.len
-  for serial in header.columns {
-    total += body_size(serial)
+  match shape_of(bytes) {
+    Some((length, _)) => Some(length)
+    None => None
   }
-  if total > bytes.length() {
-    return None
-  }
-  Some(total)
 }
 
 ///|

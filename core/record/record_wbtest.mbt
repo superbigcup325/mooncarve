@@ -13,11 +13,27 @@ test "two byte varint" {
 }
 
 ///|
-test "nine byte varint is the largest value" {
+test "a nine byte varint keeps the final byte in the low bits" {
+  // SQLite's nine-byte varint is an unsigned 64-bit value: eight bytes carry
+  // seven bits each and the ninth carries all eight, so this is
+  // 0xffffffffffffff7f, which reads as -129 in the signed view rowids use.
   assert_eq(
     decode_varint(b"\xff\xff\xff\xff\xff\xff\xff\xff\x7f", 0),
-    (0x7fffffffffffffffL, 9),
+    (-129L, 9),
   )
+}
+
+///|
+test "both entry points decode the same bytes" {
+  let cases : Array[Bytes] = [
+    b"\x00", b"\x7f", b"\x81\x00", b"\xff\xff\xff\xff\xff\xff\xff\xff\x7f", b"\x81\x80\x80\x80\x80\x80\x80\x80\x00",
+  ]
+  for bytes in cases {
+    assert_eq(
+      decode_varint(bytes, 0),
+      decode_sqlite_varint(bytes.exact_view(), 0),
+    )
+  }
 }
 
 ///|
