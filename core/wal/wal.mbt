@@ -108,6 +108,13 @@ pub fn parse_wal(bytes : Bytes, expected_page_size : Int32) -> Wal {
     diagnostics.push("wal: header checksum mismatch")
     return { header: None, frames, dropped: 0, diagnostics, }
   }
+  // SQLite writes 3007000. A different version means a format this build does
+  // not know, and guessing at it would report frames from bytes that are not
+  // frames.
+  if header.version != 3007000 {
+    diagnostics.push("wal: version \{header.version} is not 3007000; not read")
+    return { header: Some(header), frames, dropped: 0, diagnostics, }
+  }
   if header.page_size != expected_page_size {
     diagnostics.push("wal: page size differs from the database")
     return { header: Some(header), frames, dropped: 0, diagnostics, }
@@ -121,7 +128,7 @@ pub fn parse_wal(bytes : Bytes, expected_page_size : Int32) -> Wal {
   while offset + frame_size <= bytes.length() {
     let frame_header = view[offset:offset + 24]
     let page = word_at(frame_header, 0, true)
-    let commit = word_at(frame_header, 4, true).reinterpret_as_int()
+    let commit_raw = word_at(frame_header, 4, true)
     let salt1 = word_at(frame_header, 8, true)
     let salt2 = word_at(frame_header, 12, true)
     if salt1 != header.salt1 || salt2 != header.salt2 {
@@ -136,16 +143,28 @@ pub fn parse_wal(bytes : Bytes, expected_page_size : Int32) -> Wal {
       diagnostics.push("wal: frame checksum mismatch, stopping")
       break
     }
+    // Both fields are read as Int32 downstream: the page number indexes pages
+    // and the commit size is multiplied by the page size to size the view. A
+    // value with the high bit set is negative once reinterpreted, so it is
+    // refused here rather than handed on as a negative page or length.
+    if page < 1U || page > 0x7FFFFFFFU {
+      diagnostics.push("wal: frame page number is out of range, stopping")
+      break
+    }
+    if commit_raw > 0x7FFFFFFFU {
+      diagnostics.push("wal: frame commit size is out of range, stopping")
+      break
+    }
     run0 = d0
     run1 = d1
     let image = data.to_owned()
     pending.push({
       index,
       page: page.reinterpret_as_int(),
-      commit_size: commit,
+      commit_size: commit_raw.reinterpret_as_int(),
       image,
     })
-    if commit != 0 {
+    if commit_raw != 0U {
       for frame in pending {
         frames.push(frame)
       }
