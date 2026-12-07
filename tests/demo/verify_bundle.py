@@ -270,15 +270,28 @@ def check_cfreds(evidence):
     return []
 
 
+BROWSER_EVIDENCE = ("browser/chromium", "browser/node")
+
+
 def check_browser(evidence):
-    summary = read_object(evidence / "browser/node/summary.json")
+    # The shipped path is Chromium; the Node run is the host-only replay of the
+    # same page. Prefer the browser, fall back to the host run when the sandbox
+    # could not start Chromium.
+    for name in BROWSER_EVIDENCE:
+        path = evidence / name / "summary.json"
+        if path.is_file():
+            summary = read_object(path)
+            runtime = name.split("/")[-1]
+            break
+    else:
+        raise Missing(f"no browser evidence under {evidence}")
     trials = summary["cases"]["64"]["wasm-gc"]["trials"]
     timings = [trial["analysis_ms"] for trial in trials]
     limit = summary["max_analysis_seconds"]
     require(timings and all(math.isfinite(value) and value >= 0 for value in timings)
             and math.isfinite(limit) and limit > 0, "invalid 64 MiB timings or analysis limit")
     maximum = max(timings) / 1000
-    print(f"  Browser Node wasm-gc 64 MiB max analysis={maximum:.3f} s, limit={limit:g} s")
+    print(f"  Browser {runtime} wasm-gc 64 MiB max analysis={maximum:.3f} s, limit={limit:g} s")
     errors = []
     if summary["check_passed"] is not True or summary["failures"] != []:
         errors.append(f"check_passed={summary['check_passed']!r}, failures={summary['failures']!r}")
