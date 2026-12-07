@@ -385,3 +385,24 @@ deleted; accepting one of several tilings at the earliest offset — the earlies
 start is a parse preference and nothing more, and on page 15 of the same fixture it
 would keep the 62+119 reading while hiding that 119 alone also reaches the slot
 boundary. That slot is rejected whole and diagnosed (`AmbiguousSlot`) instead.
+## D20 The one-byte reconstruction is measured again, and refused by the third-party corpus
+
+2026-12-07: `tests/corpus/s5_carve_gate.py` replays the D18/D3 question behind a
+written gate instead of an argument. The candidate derives the first record-header
+byte a 4-byte freeblock header overwrote, from the surviving serial types, and
+accepts an explanation only when it is one byte, in range, and tiles the slot
+uniquely.
+
+What it buys on L1: 10 117 → 10 614 recovered rows, `updated` 627 → 714, and
+`coalesced.db` 0/3 → 3/3. The three headers come back as `04` on page 2 at offsets
+1671, 2278 and 2885 — the bytes there are `1d`, `be` and `5f` in the current image
+and `04` in the pre-delete image. `0C` does not move (8/101).
+
+What it costs: on `nemetz/09/09-01.db` the same reconstruction reports **11 live
+rows as deleted**. Precision on the generated fixtures stays 100%, so a
+fixtures-only gate would have accepted it; the invariant is what refuses it.
+
+Rejected, `core/` unchanged. The patch sits in
+`.internal/s5-evidence/carve/candidate.patch` next to `decision.json`, with both
+score logs. A retry has to beat: `spurious = live_reread = 0` per database on L1
+*and* L2, no lost truth hits, and at least one of those two gains.
