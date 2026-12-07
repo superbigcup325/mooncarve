@@ -27,6 +27,7 @@ pub(all) enum FreelistIssue {
   RepeatedTrunk(Int32)
   BadLeafCount(UInt32, Int32)
   BadLeafPage(UInt32, Int32)
+  BadTrunkPage(UInt32, Int32)
   RepeatedLeaf(Int32)
   DeclaredCount(Int32, Int32)
 }

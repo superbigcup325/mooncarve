@@ -14,8 +14,10 @@ pub(all) enum FreelistIssue {
   RepeatedTrunk(Int32)
   /// The declared leaf count exceeds what the page can hold: declared, capacity.
   BadLeafCount(UInt32, Int32)
-  /// A leaf page id is outside the file: id, page count.
+  /// A leaf page id is outside the file, or names page 1: id, page count.
   BadLeafPage(UInt32, Int32)
+  /// A trunk page id names page 1, which is never free: id, page count.
+  BadTrunkPage(UInt32, Int32)
   /// A page is listed as a leaf twice.
   RepeatedLeaf(Int32)
   /// The walk found a different number of pages than the header claims.
@@ -60,6 +62,13 @@ pub fn walk_freelist(database : @page.Database) -> FreelistWalk {
     4
   let mut next = database.header.freelist_trunk
   while next != 0U {
+    // Page 1 holds sqlite_schema and is always allocated. SQLite never frees it,
+    // so a chain that starts or continues at page 1 is damaged, and reading the
+    // schema page as a trunk would invent leaves out of its cell bytes.
+    if next == 1U {
+      diagnostics.push(BadTrunkPage(next, database.page_count))
+      break
+    }
     let trunk = next
     let page = database.page(trunk.to_int64()) catch {
       error => {
@@ -102,7 +111,10 @@ pub fn walk_freelist(database : @page.Database) -> FreelistWalk {
           break
         }
       }
-      if leaf < 1U || leaf > database.page_count.reinterpret_as_uint() {
+      // Page 1 is the schema root and is never on the freelist: listing it makes
+      // the carver read live schema cells as freed-page rows, which then leave
+      // the report as deletions under an unrelated table's name.
+      if leaf < 2U || leaf > database.page_count.reinterpret_as_uint() {
         diagnostics.push(BadLeafPage(leaf, database.page_count))
         continue
       }
