@@ -245,6 +245,30 @@ fn table_infos(schema : Array[@carve.TableRef]) -> Array[@report.TableInfo] {
 }
 
 ///|
+/// How many pages the view holds. A WAL commit may extend the database past the
+/// pages the main file holds, but not past the pages any image could describe:
+/// the base file plus one page per committed frame. Clamping there also keeps
+/// `pages * page_size` inside Int32 — that product sizes the view allocation, so
+/// an unclamped `0x7fffffff` commit would overflow into a negative length.
+fn view_page_count(
+  base_pages : Int32,
+  wal_commit_pages : Int32,
+  wal_frames : Int32,
+) -> Int32 {
+  let describable = base_pages + wal_frames
+  let wanted = if wal_commit_pages > describable {
+    describable
+  } else {
+    wal_commit_pages
+  }
+  if wanted > base_pages {
+    wanted
+  } else {
+    base_pages
+  }
+}
+
+///|
 /// Apply page overlays to a base image: the result is the bytes a reader sees
 /// once those versions are taken into account.
 fn apply_overlay(
@@ -304,6 +328,7 @@ pub fn analyze_sources(
   let history : Array[@carve.HistoryImage] = []
   let extra : Array[@report.Diagnostic] = []
   let mut wal_frames = 0
+  let mut wal_commit_pages = 0
   let mut wal_commits = 0
   let mut wal_dropped = 0
   let mut journal_records = 0
@@ -317,6 +342,9 @@ pub fn analyze_sources(
       for frame in wal.frames {
         if frame.commit_size != 0 {
           wal_commits += 1
+        }
+        if frame.commit_size > wal_commit_pages {
+          wal_commit_pages = frame.commit_size
         }
       }
       for diagnostic in wal.diagnostics {
@@ -358,37 +386,38 @@ pub fn analyze_sources(
           message: "\{diagnostic}",
         })
       }
+      // A rollback journal that still has a valid header is hot: the engine
+      // rolls it back the next time it opens the file, so its pre-images are the
+      // current state, not an older version of it. Replaying them here is what
+      // makes the report agree with what SQLite would show — treating them as
+      // history would call every row the uncommitted DELETE removed "deleted",
+      // and those rows are live. SQLite invalidates the header (zeroed magic)
+      // before it unlinks a committed journal, so a valid header is the
+      // discriminator; `journal_records` still reports what was replayed.
+      let mut replayed = 0
       for record in journal.records {
         let current = base_database.page(record.page.to_int64()) catch {
           _ => continue
         }
         if current.bytes.to_owned() != record.image {
-          history.push({
-            page: record.page,
-            image: record.image,
-            source: "journal",
-          })
+          overlays.set(record.page, record.image)
+          base_replaced += 1
+          replayed += 1
         }
+      }
+      if replayed > 0 {
+        extra.push({
+          category: "Format",
+          page: None,
+          offset: None,
+          message: "journal replayed: \{replayed} page(s) restored to their pre-transaction state; the transaction it covered was never committed, so the rows it removed are live",
+        })
       }
     }
     None => ()
   }
-  let mut total_pages = sources.base.length() / page_size
-  let mut wal_commit_pages = 0
-  match sources.wal {
-    Some(bytes) => {
-      let wal = @wal.parse_wal(bytes, page_size)
-      for frame in wal.frames {
-        if frame.commit_size > wal_commit_pages {
-          wal_commit_pages = frame.commit_size
-        }
-      }
-    }
-    None => ()
-  }
-  if wal_commit_pages > total_pages {
-    total_pages = wal_commit_pages
-  }
+  let base_pages = sources.base.length() / page_size
+  let total_pages = view_page_count(base_pages, wal_commit_pages, wal_frames)
   if base_database.declared_page_count > base_database.page_count {
     truncated = base_database.declared_page_count - base_database.page_count
   }
@@ -418,6 +447,11 @@ pub fn analyze_sources(
   let freelist = @freelist.walk_freelist(database)
   let mut orphan = 0
   for id in 1..<=database.page_count {
+    // Page 1 is the schema b-tree root: always allocated, and walked as the
+    // schema rather than as a table, so it is neither an orphan nor a free page.
+    if id == 1 {
+      continue
+    }
     if btree_pages.contains(id) || overflow_pages.contains(id) {
       continue
     }
