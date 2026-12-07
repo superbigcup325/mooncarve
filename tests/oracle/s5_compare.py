@@ -27,7 +27,10 @@ FIXTURES = (
     "deleted/4096_utf-8_many_wal.db",
     "deleted/512_utf-8_many.db",
     "deleted/512_utf-8_many_freelist.db",
-    "deleted/512_utf-8_many_journal.db",
+    # The journal image is not a deletion fixture: its journal is hot, the engine
+    # rolls it back, and every row it "removed" is live. It is covered as a
+    # negative control by `cmd/verify carve`, and FQLite's recorded aggregate for
+    # it was scored against the pre-correction truth, so it is not compared here.
     "edge/dupes.db",
 )
 REQUIRED = ("mooncarve", ".recover", "FQLite", "sqlite4n6")
@@ -490,7 +493,10 @@ def score_output(name, stdout, truth, work, execution):
     project = None
     rule = None
     notes = []
-    target = len(truth["deleted_rows"][0]["fields"])
+    # The column count comes from a truth row. A negative control has no deleted
+    # row, so fall back to the live view, which has the same columns.
+    sample = truth["deleted_rows"][0] if truth["deleted_rows"] else truth["live_rows"][0]
+    target = len(sample["fields"])
     if name == "mooncarve":
         rows, execution["report_version"] = mooncarve_records(stdout)
     elif name == ".recover":
@@ -540,8 +546,13 @@ def collect(fixtures, entries, specs, fqlite, observations, error, scratch):
             if (fixture.endswith("_wal.db") and db.name + "-wal" not in digests
                     or fixture.endswith("_journal.db") and db.name + "-journal" not in digests):
                 raise ValueError("missing required fixture sidecar")
-            if not truth["deleted_rows"] or not isinstance(truth["live_rows"], list):
+            # A fixture with no deletions is a legitimate negative control: the
+            # hot-journal image has all its rows live, and the point of the row
+            # is that a tool claims nothing there.
+            if not isinstance(truth["deleted_rows"], list) or not isinstance(truth["live_rows"], list):
                 raise ValueError("fixture truth is missing deleted or live rows")
+            if not truth["deleted_rows"] and not truth["live_rows"]:
+                raise ValueError("fixture truth is empty")
         except (ValueError, TypeError, KeyError, OSError) as exc:
             rows[fixture] = dict(truth=None, tools={name: unavailable(clean_message(str(exc))) for name in TOOLS})
             for spec in specs.values():
