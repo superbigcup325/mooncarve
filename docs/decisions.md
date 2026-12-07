@@ -146,9 +146,9 @@ claims stop at `medium`, because the page names the row and not the table. On th
 current delete fixtures that guard carries the re-balancing case the roadmap names,
 and no live row reaches a report.
 
-Measured over the 49 delete-only fixtures at 100% precision: in-page 88.1% recall,
+Measured over the 50 delete-only fixtures at 100% precision: in-page 88.1% recall,
 freed-page images 9.1%, whole-table deletes 93.4%, `live_reread = 0` everywhere,
-2 869 moved copies dropped by `live_rowid_rejected`, and 8 orphan pages read for 0
+2 869 moved copies dropped by `live_rowid_rejected`, and 9 orphan pages read for 0
 records. The freed-page number is low because deleting a third of the rows from a
 small-page table usually empties pages whose surviving rows were relocated: the
 stale copies are live rows, and the guard is supposed to reject them.
@@ -160,22 +160,34 @@ raise a freed-page claim above `medium`, when the table the page belonged to may
 the emptied one that contributed no signature; reporting an unattributed row under
 a synthetic table name (a consumer cannot tell it apart from a real table).
 
-## D12 A WAL frame and a journal record are versions, not pages to scan
+## D12 A WAL frame is a version; a hot journal is a rollback
 
 The current view is the base image with the WAL's committed frames applied. Every
-other version of a page becomes a *history image* for the carver: older frames,
-the base image of a page the WAL replaced, and the journal's pre-image records.
-A history image is read as the leaf page it still is — cells and rowids intact —
-and each row is classified against the current view: absent from it means
-`deleted`, present with a different payload means `superseded`, present with the
-same payload is dropped.
+older version of a page becomes a *history image* for the carver: older frames and
+the base image of a page the WAL replaced. A history image is read as the leaf
+page it still is — cells and rowids intact — and each row is classified against
+the current view: absent from it means `deleted`, present with a different payload
+means `superseded`, present with the same payload is dropped.
+
+A rollback journal is not a version, it is a rollback. A journal that still has a
+valid header is *hot*, and SQLite replays it the next time it opens the file, so
+its pre-images are the current state, not an older one. Treating them as history
+called every row an uncommitted DELETE had removed `deleted` — 738 of them on the
+journal fixtures — while the engine would have shown those rows as live. Measured
+on the fixture pair: `sqlite3` rolls back to 1 106 live rows, and a report that
+replays recovers none. The discriminator is the header: a journal left behind
+after a commit has its first eight bytes zeroed before it is unlinked, and the
+engine does not replay a zeroed or page-size-mismatched header (verified by
+zeroing the magic and by changing the journal's page size — neither rolls back).
+So `analyze` applies the journal's pre-images as an overlay, the same way it
+applies committed WAL frames, and says in the diagnostics that it did.
 
 This matters because the naive reading is wrong in both directions. Without the
 overlay, a WAL-mode database reports the state of its last checkpoint and calls
 rows current that the user already deleted. With a blind scan of the `-wal` file,
 every older frame looks like deleted data, including rows that are still live.
 Comparing versions against the view gives 100% precision and 100% recall on the
-WAL fixtures, and the same code path covers the journal case.
+WAL fixtures.
 
 A freed slot is now tiled record by record instead of demanding that one record
 fill it: each record's header gives its length, the walk must land exactly on the
@@ -183,10 +195,11 @@ slot boundary, and more than one tiling still means the slot is ambiguous. That
 change was forced by measurement — the single-record rule produced 624 spurious
 rows on the sidecar fixtures, all of them shifted parses of multi-record slots.
 
-Rejected: replaying the journal to a pre-transaction state and reporting that as
-the database (it invents a state the file does not have); trusting uncommitted
-WAL frames (a torn WAL's tail is exactly what a crash leaves); using the `-shm`
-file (it is a cache, not evidence).
+Rejected: treating a hot journal's pre-images as history (the engine rolls them
+back, so the rows they hold are live, and calling them `deleted` asserts a state
+the database does not have); trusting uncommitted WAL frames (a torn WAL's tail is
+exactly what a crash leaves); using the `-shm` file (it is a cache, not
+evidence).
 
 ## D13 Identity by position, and the hole SQLite does not mark
 
@@ -398,6 +411,12 @@ What it buys on L1: 10 117 → 10 614 recovered rows, `updated` 627 → 714, and
 1671, 2278 and 2885 — the bytes there are `1d`, `be` and `5f` in the current image
 and `04` in the pre-delete image. `0C` does not move (8/101).
 
+Those are the numbers as measured; the baseline moved afterwards. The journal
+fixtures used to contribute 738 "deleted" rows that the engine would roll back,
+so once the report replays a hot journal the delete-only baseline is 9 379 rather
+than 10 117. The gain this decision records is unaffected in kind, and it was
+refused for precision, not for size.
+
 What it costs: on `nemetz/09/09-01.db` the same reconstruction reports **11 live
 rows as deleted**. Precision on the generated fixtures stays 100%, so a
 fixtures-only gate would have accepted it; the invariant is what refuses it.
@@ -406,3 +425,28 @@ Rejected, `core/` unchanged. The patch sits in
 `.internal/s5-evidence/carve/candidate.patch` next to `decision.json`, with both
 score logs. A retry has to beat: `spurious = live_reread = 0` per database on L1
 *and* L2, no lost truth hits, and at least one of those two gains.
+
+## D21 An unreadable live page stops the table, not just the claim
+
+The live-row rule needs a live view. When a page of a table's b-tree cannot be
+walked — a kind byte zeroed, a cell pointer past the page — the walk still
+returns every row it could reach, and that partial set is *wrong in a way the
+carver cannot see*: every rowid on the missing page looks absent, so a residue
+holding one of those rowids reads as `deleted`.
+
+Downgrading those records to `guessed`/low was not enough. The bytes on the
+unreadable page are live rows, their payloads are in the truth, and a record
+reported for them — however softly labelled — is a live row in the report. The
+live-row gate counts it as `live_reread`, correctly.
+
+So the table is not carved at all while its live view is incomplete. The report
+says which table and how many issues the walk raised, and carves nothing for it:
+no page holes, no freed pages attributed to it, no history, no fragments. The
+cost is the whole table's recall, and it is the only reading that keeps "a live
+row is never reported as deleted" true.
+
+`tests/fixtures/gen.py` grows a `damaged_live_page` fixture for it: one live leaf
+page's kind byte zeroed, all 1 107 rows still live, truth `deleted_rows: []`.
+Before this decision the report claimed 8 rows from that image; now it claims 0
+and prints the diagnostic. The fixture is the negative control — a regression
+shows up as `live_reread > 0`, not as a smaller number.

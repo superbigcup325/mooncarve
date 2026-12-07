@@ -17,14 +17,16 @@ payload each live rowid holds now, and the payloads any live row holds.
 A record's identity is a rowid, and the only source that counts as evidence is a
 b-tree walk. The page's cell pointer array names each cell, the walk validates its
 header, and the row's own bytes sit behind it: that is how a freed page, an orphan
-page and a WAL or journal image keep their rowids. A page hole is the exception: it
+page and a WAL frame keep their rowids. (A hot journal's pre-images are not
+residue at all: they are replayed into the current view, because that is what the
+engine does with them — D12.) A page hole is the exception: it
 is read inside a freed slot where nothing names the cell, so it has no identity
 unless the bytes between two records happen to carry one, and on the measured
 corpora none does.
 
 | Evidence in the slot | Where the identity comes from | Evidence in the live view | Verdict | In the report |
 |---|---|---|---|---|
-| rowid, cell intact | a b-tree walk: freed page, orphan page, WAL frame, journal record | rowid live, payload identical to that row now | moved copy (`LiveCopy`) | dropped, `live_copy_rejected` + 1 |
+| rowid, cell intact | a b-tree walk: freed page, orphan page, WAL frame | rowid live, payload identical to that row now | moved copy (`LiveCopy`) | dropped, `live_copy_rejected` + 1 |
 | rowid, cell intact | the same walk | rowid live, payload differs from that row now | superseded version (`Superseded`) | reported, `medium`, basis `rowid_live,payload_changed,reuse_undecidable,cell_intact,rowid_from_cell_header,...` |
 | rowid, cell intact | the same walk | rowid not live | deleted (`Deleted`) | reported, `medium`, basis `rowid_absent_from_live,cell_intact,rowid_from_cell_header,...` |
 | no rowid | nothing: a page hole cannot vouch for one | payload equals the payload of a live row of the table | moved-copy suspect (`LivePayload`) | dropped, `live_payload_rejected` + 1 |
@@ -41,7 +43,7 @@ table is the one being carved — and not the row. A freed page, an orphan page 
 history image have the row and not the table. That is why the freed-page and
 history passes cap at `medium` even when a serial-type signature names exactly one
 table (D11), and why a page hole is `low`; on the 61 measured fixtures the report
-holds 10 780 recovered records, 6 339 `medium` and 4 441 `low`, and none `high`.
+holds 10 042 recovered records, 5 601 `medium` and 4 441 `low`, and none `high`.
 
 ## Why a page hole has no identity
 
@@ -197,10 +199,10 @@ no "before" value to compare.
 
 ## Corpus
 
-Corpus-wide numbers, with the per-scenario table, are in `ROADMAP.md`. On the 49
-delete-only fixtures the classifier removes records and adds none: 13 451 deleted,
-10 117 recovered, 100% precision, 75.2% recall, `live_reread = 0`, 8 orphan pages
-read for 0 records. The state split is 6 302 `deleted`/medium and 3 815
+Corpus-wide numbers, with the per-scenario table, are in `ROADMAP.md`. On the 50
+delete-only fixtures the classifier removes records and adds none: 12 713 deleted,
+9 379 recovered, 100% precision, 73.7% recall, `live_reread = 0`, 9 orphan pages
+read for 0 records. The state split is 5 564 `deleted`/medium and 3 815
 `guessed`/low, with no `high`: the medium set is every freed-page, orphan-page and
 history row, whose rowid survived the walk but whose table is an inference.
 

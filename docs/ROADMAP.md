@@ -105,7 +105,7 @@ freed leaf pages attributed through the schema with a live-rowid guard;
 `core/report` renders deterministic JSON and a self-contained HTML page with
 SHA-256; `cmd/mooncarve report` is the native entry.
 
-Measured on 49 delete-only fixtures (`gen.py`, seed 20261202), independently
+Measured on 50 delete-only fixtures (`gen.py`, seed 20261202), independently
 recomputed from the report JSON. Delete-only is a scope, not a formality: these
 files have `deleted_rows` and an empty `superseded_rows`, so the precision column
 below says nothing about an update's old version — the update workload is
@@ -119,8 +119,23 @@ measured separately, further down.
 | `freelist` (4 fixtures, table emptied) | 4424 | 4134 | 100% | 93.4% | 0 |
 | `coalesced` (1 fixture, several freed cells in one block) | 3 | 0 | — | 0% | 0 |
 | `wal` (the delete committed into a `-wal`) | 1107 | 1107 | 100% | 100% | 0 |
-| `journal` (rollback journal, `DELETE` mode) | 738 | 738 | 100% | 100% | 0 |
-| total (49 fixtures) | 13451 | 10117 | 100% | 75.2% | 0 |
+| `journal` (a hot rollback journal, replayed to its pre-transaction state) | 0 | 0 | — | — | 0 |
+| `damaged_live_page` (one live leaf page's kind byte zeroed) | 0 | 0 | — | — | 0 |
+| total (50 fixtures) | 12713 | 9379 | 100% | 73.7% | 0 |
+
+The `damaged_live_page` row is the other negative control: every row of the
+image is still live, one leaf page can no longer be read, and the report must
+claim nothing for that table — the rows on it would otherwise look absent from
+the live view and be carved back out as residue.
+
+The `journal` row is zero by construction, not by failure. A rollback journal
+that still carries a valid header is *hot*: SQLite rolls it back the next time it
+opens the file, so the rows the DELETE removed are live. The report replays those
+pre-images and says so in its diagnostics; the fixture is a negative control that
+the tool does not claim a deletion the engine would undo. (A journal left behind
+after a commit has its header zeroed before it is unlinked, so it is not hot and
+nothing is replayed.) Verified against `sqlite3`: on the same pair the engine
+rolls back to 1 106 live rows, and the report recovers none.
 
 The scenario label comes from the file after the delete, not from the intent of
 the test: on 512-byte pages a third of the rows can empty whole leaf pages, and
@@ -148,16 +163,16 @@ score, and one true deletion on the 64 KiB image, whose one rejected slot admits
 start offsets. That fixture now recovers 0 of its 161 deleted rows, and `bulk`
 precision is 100% rather than 99.3%.
 
-The state split is a medium/low split. Recovered records: 6 302 `deleted`/medium and
-3 815 `guessed`/low, no `high`. The 6 302 are the 4 134 `freelist` rows, 283
-`bulk`, 40 `freed_pages`, 1 107 `wal` and 738 `journal`: a freed page, an orphan
+The state split is a medium/low split. Recovered records: 5 564 `deleted`/medium and
+3 815 `guessed`/low, no `high`. The 5 564 are the 4 134 `freelist` rows, 283
+`bulk`, 40 `freed_pages` and 1 107 `wal`: a freed page, an orphan
 page or a history image gives the row a rowid the b-tree walk can vouch for, but the
 table stays an inference, so the claim stops at `medium` (D11). The 3 815 are
 page-hole records whose slot cannot vouch for a rowid (3 617 `in_page`, 198
 `freed_pages`), reported `guessed`/low (D19). No residue carries both a certain
 table and a certain rowid, so nothing in the delete corpus is `high` — and nothing
-in any other corpus either: across the 61 fixtures the report holds 10 780 records,
-6 339 `medium` and 4 441 `low`. Labelling a record does not change precision or
+in any other corpus either: across the 62 fixtures the report holds 10 042 records,
+5 601 `medium` and 4 441 `low`. Labelling a record does not change precision or
 recall; it changes what the confidence label claims, and the label now says what the
 bytes support.
 
@@ -262,12 +277,18 @@ Response: publish the number. Relaxing the rule is a correctness regression
 
 **Exit criteria**
 
+The fixtures are generated, not committed (`tests/fixtures/data*` is ignored), and
+the WAL and journal images land in `deleted/` next to the databases they belong
+to. Run the generators first; the corpus one downloads the pinned third-party set.
+
 ```bash
-moon run cmd/verify -- wal     tests/fixtures/wal
-moon run cmd/verify -- journal tests/fixtures/journal
+python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
+python3 tests/corpus/nemetz.py --out tests/fixtures/data/nemetz
+moon run cmd/verify -- wal     tests/fixtures/data/deleted
+moon run cmd/verify -- journal tests/fixtures/data/deleted
 moon run cmd/verify -- corpus  "$(cat tests/fixtures/data/nemetz/root.txt)"
-moon run cmd/mooncarve -- report tests/fixtures/deleted/a.db --no-timestamp -o a.json
-moon run cmd/mooncarve -- report tests/fixtures/deleted/a.db --no-timestamp -o b.json
+moon run cmd/mooncarve -- report tests/fixtures/data/deleted/4096_utf-8_many.db --no-timestamp -o a.json
+moon run cmd/mooncarve -- report tests/fixtures/data/deleted/4096_utf-8_many.db --no-timestamp -o b.json
 cmp a.json b.json
 ```
 
@@ -301,10 +322,11 @@ that cost); `PERSIST`/`TRUNCATE` diagnosis is text, not logic.
   generated fixtures and both tools on the 141-file third-party corpus
   (`tests/oracle/recover.py`, `tests/corpus/nemetz.py`,
   `tests/corpus/nemetz_recover.py`), FQLite 5.41 headless on five fixtures, and
-  the reason sqlite4n6 has no row yet (its upstream, `SecurityRonin/
-  sqlite-forensic`, was identified after these measurements; a same-bytes row is
-  the first item of the next round). Differences and the
-  limits of each measurement are printed, not summarised away.
+  sqlite4n6 0.12.0 built from `SecurityRonin/sqlite-forensic` and run on the same
+  four deletion images (the upstream was identified late — the repository is
+  named `sqlite-forensic`, so searching for the binary's name finds nothing).
+  Differences and the limits of each measurement are printed, not summarised
+  away.
 - ~~docs: README status and comparison, architecture and roadmap current~~ —
   delivered; `comparison.md` is the new page, and the numbers in README and here
   are the re-measured ones
@@ -322,7 +344,7 @@ moon check --deny-warn
 moon test --target all
 moon fmt && moon info && git diff --exit-code
 moon build --target wasm-gc
-moon run cmd/mooncarve -- report tests/fixtures/deleted/a.db --no-timestamp -o native.json
+moon run cmd/mooncarve -- report tests/fixtures/data/deleted/4096_utf-8_many.db --no-timestamp -o native.json
 ```
 
 | Check | Pass |
@@ -397,7 +419,7 @@ wasm-gc matrix, refused freeblock experiment — landed 12-07)
 | `core/` root package: `Source` port, `analyze` | delivered |
 | `cmd/mooncarve report`: JSON or `--html`, stdout or `-o`, `--no-timestamp`, exit codes 2/3 | delivered |
 | `cmd/verify`: `decode`, `freelist`, `wal`, `journal`, `carve`, `fuzz` | delivered |
-| `tests/fixtures/gen.py`: database matrix, 2 corrupt and 1 truncated files, 49 delete images, 6 update images, 6 adversarial edge fixtures, all with ground truth | delivered (output not committed) |
+| `tests/fixtures/gen.py`: database matrix, 2 corrupt and 1 truncated files, 50 delete images, 6 update images, 6 adversarial edge fixtures, all with ground truth | delivered (output not committed) |
 | freed-page carving (schema-attributed, classified against the live view) | delivered |
 | in-page carving of both freeblocks and the unallocated gap | delivered |
 | robustness: deterministic mutation suite, `WITHOUT ROWID` diagnosed | delivered |
@@ -408,21 +430,21 @@ wasm-gc matrix, refused freeblock experiment — landed 12-07)
 | `cmd/verify corpus`: every `.db` under a directory, twice, a report or a typed refusal, never an abort | delivered 12-07 |
 | `tests/corpus/nemetz.py`: pinned SQLite Forensic Corpus (CC0), XML answer keys, precision/recall with denominators, `live_reread` and spurious-record gates | delivered 12-07 |
 | `tests/corpus/nemetz_recover.py`: `sqlite3 .recover` scored on the same corpus images with the same matcher | delivered 12-07 |
-| `tests/oracle/recover.py`: same-bytes `.recover` table on all 61 generated fixtures, with `--ignore-freelist` contrast | delivered 12-07 |
+| `tests/oracle/recover.py`: same-bytes `.recover` table on all 62 generated fixtures, with `--ignore-freelist` contrast | delivered 12-07 |
 | `core/carve`: a table whose schema root page is not a table b-tree page is diagnosed and no freed or orphan page is attributed to it | delivered 12-07 (found by the anti-forensic corpus: 10 live rows were re-read as deleted) |
 | CI: `corpus` job (answer-key run plus the directory sweep) | delivered; green on `9790435` (run 47676475428) |
-| `tests/oracle/s5_compare.py`: four tools (mooncarve, `.recover`, FQLite 5.41, sqlite4n6 0.12.0; `undark` as an optional fifth) on the same five images, per-tool provenance and a live-row gate | delivered 12-07 (mooncarve 1 841 matched / 0 spurious; sqlite4n6 1 837 projected / 10 spurious; `.recover` 1 469 with 2 581 live playback; FQLite 1 116 with 731 spurious) |
+| `tests/oracle/s5_compare.py`: four tools (mooncarve, `.recover`, FQLite 5.41, sqlite4n6 0.12.0; `undark` as an optional fifth) on the same four deletion images, per-tool provenance and a live-row gate | delivered 12-07 (mooncarve 1 472 matched / 0 spurious; sqlite4n6 1 468 projected / 4 spurious; `.recover` 1 100 with 1 844 live playback; FQLite 1 109 with 372 spurious). The hot-journal image is a negative control in `carve`, not a comparison row |
 | `tests/corpus/cfreds.py` + the committed NIST CFReDS sample: answer key parsed from NIST's RTF, 10/10 MD5 and 20/20 manifest hashes checked per run, per-file scoring, sweep over the directory | delivered 12-07 (SFT-03 WAL 99/100 per file, the one miss being a duplicate in NIST's key; SFT-03 PERSIST 0/100 recorded — no cell-level residue; SFT-01 0 deletions, 0 recovered, 0 live re-reads) |
 | `docs/comparison.md`: `.recover`, the four-way same-image table, FQLite 5.41 headless, the third-party corpus and NIST CFReDS, with the limits of each column written down | delivered 12-07 |
 | `tests/corpus/s5_carve_gate.py`: baseline vs candidate gate (`spurious = live_reread = 0` per database on L1 and L2, precision 100%, no lost hits, one named gain) | delivered 12-07; the freeblock first-byte candidate gained 497 L1 hits and `coalesced.db` 3/3 but re-reported 11 live rows on `nemetz/09/09-01.db`, so it was refused and `core/` left unchanged ([`decisions.md`](decisions.md) D20) |
 | `tests/bench/browser.py` + `docs/browser-performance.md`: pre-read capacity gate, wasm-gc matrix (16/32/64/64+WAL, one warmup + five trials), report parity against the CLI | delivered 12-07 in both runtimes: Chromium wasm-gc 64 MiB 18.5 s median / 19.3 s max, JS 32 MiB 26.6 s max; the page loads wasm-gc first (64 MiB limit) and falls back to JS (32 MiB) |
 
 Measured at landing (2026-12-03): 37 tests green on wasm, wasm-gc, js and native;
-49 delete fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256
+50 delete fixtures with `live_reread = 0`; two report runs byte-identical; SHA-256
 matches `hashlib` on every fixture; core line coverage reported by `moon coverage`.
 Re-measured 2026-12-06: `moon check --deny-warn` and 38 tests green on every
 target; `live_reread = 0` on the delete, update and edge corpora; two report runs
-byte-identical. Every recovered record that carries a rowid (6 339 of 10 780) was
+byte-identical. Every recovered record that carries a rowid (5 601 of 10 042) was
 checked against the truth that owns its rowid and payload, and none disagreed.
 
 Measured 2026-12-07 on the third-party corpus (141 images, 1 371 rows the keys
