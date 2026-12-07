@@ -47,6 +47,11 @@ jobs:
           moon check --target js --deny-warn
           moon build --target js --release web
           test -s _build/js/release/build/web/web.js
+      - name: wasm-gc bundle builds
+        run: |
+          moon check --frozen --target wasm-gc --deny-warn web/wasm
+          moon build --frozen --target wasm-gc --release web/wasm
+          test -s _build/wasm-gc/release/build/web/wasm/wasm.wasm
       - name: Interface diff
         run: |
           moon info
