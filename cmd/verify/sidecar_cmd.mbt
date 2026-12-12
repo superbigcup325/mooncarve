@@ -27,6 +27,7 @@ pub async fn wal_directory(directory : String) -> Int32 {
     let image = @fs.read_binary("\{directory}/\{name}") catch {
       error => {
         log_error(name, "Input", @debug.to_string(error), None, None)
+        bad += 1
         continue
       }
     }
@@ -104,6 +105,7 @@ pub async fn journal_directory(directory : String) -> Int32 {
     let image = @fs.read_binary("\{directory}/\{name}") catch {
       error => {
         log_error(name, "Input", @debug.to_string(error), None, None)
+        bad += 1
         continue
       }
     }
@@ -124,7 +126,7 @@ pub async fn journal_directory(directory : String) -> Int32 {
     let journal = @journal.parse_journal(bytes, page_size)
     checked += 1
     let header = journal.header
-    let verdict = if header is Some(_) {
+    let verdict = if header is Some(_) && journal.diagnostics.is_empty() {
       "ok"
     } else {
       bad += 1

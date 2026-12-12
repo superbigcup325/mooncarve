@@ -37,7 +37,7 @@ MoonCarve reads both, and every recovered record carries where it came from.
 | Freed-page recovery | shipped | freed leaf pages still hold their cells; the table is inferred from the schema and rows whose rowid is live are dropped |
 | In-page carving | shipped | a record is accepted only when it tiles the freed slot exactly; nothing is guessed |
 | Provenance | shipped | every recovered record carries page, offset and length |
-| Reproducible report | shipped (JSON, HTML) | SHA-256 of the input, sorted output, `--no-timestamp` for byte comparison, one self-contained page with no external request |
+| Reproducible report | shipped (JSON, HTML) | SHA-256 of the main database bytes, sorted output, `--no-timestamp` for byte comparison, one self-contained page with no external request |
 | Rebuild into `.db` | shipped | `--rebuild`: a real SQLite file whose rows the engine itself reads back (rowids and values compared) |
 | Browser entry | shipped | `web/`: the same core compiled to JavaScript, File API as the `Source` adapter, report rendered in the page, no upload |
 
@@ -98,7 +98,7 @@ A trimmed report is in [`docs/demo/sample-report.json`](docs/demo/sample-report.
 
 ## Build and test
 
-Requires the MoonBit toolchain `1.0.0-rc1+3c0520448`.
+The 0.1.1 development build uses compiler and core `1.0.0-rc2+ca74ebe6d` with Moon CLI `0.1.20261207`.
 
 ```bash
 moon version --all

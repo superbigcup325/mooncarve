@@ -98,10 +98,7 @@ fn decode_text(
   offset : Int32,
 ) -> String raise RecordError {
   match encoding {
-    Utf8 =>
-      @utf8.decode(bytes) catch {
-        @utf8.Malformed(_) => raise BadText(offset)
-      }
+    Utf8 => @utf8.decode(bytes) catch { _ => raise BadText(offset) }
     Utf16Le | Utf16Be => {
       let endianness = if encoding == Utf16Le {
         @utf16.Little
@@ -109,7 +106,7 @@ fn decode_text(
         @utf16.Big
       }
       @utf16.decode(bytes, endianness~) catch {
-        @utf16.Malformed(_) => raise BadText(offset)
+        _ => raise BadText(offset)
       }
     }
   }

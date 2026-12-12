@@ -16,7 +16,7 @@ Layer boundaries, contracts and per-layer acceptance are in
 | S4 | 12-23 → 12-29 | HTML report, browser entry, multi-tool comparison, docs, demo | native and browser entries produce the same report |
 | freeze | 12-30 → 01-02 | submission material only | December cycle review |
 
-Toolchain is pinned at `1.0.0-rc1+3c0520448`; do not upgrade mid-sprint.
+Toolchain is pinned at `1.0.0-rc2+ca74ebe6d`; do not upgrade mid-sprint.
 Python is the system `python3` with the standard-library `sqlite3`; the fixture
 generator installs nothing.
 

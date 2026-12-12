@@ -497,8 +497,12 @@ fn column_count_from_sql(sql : String) -> Int32? {
 /// Tables declared in `sqlite_schema`, sorted by name. Indexes, views and
 /// triggers are skipped: they hold no rows to carve.
 pub fn tables_of(database : @page.Database) -> Array[TableRef] {
+  tables_from_schema(@btree.walk_table(database, 1L))
+}
+
+///|
+fn tables_from_schema(schema : @btree.TableWalk) -> Array[TableRef] {
   let tables : Array[TableRef] = []
-  let schema = @btree.walk_table(database, 1L)
   for row in schema.rows {
     match row.record.values {
       [Text("table"), Text(name), Text(owner), Integer(root), Text(sql)] if name ==
@@ -1284,6 +1288,9 @@ fn carve_freed_like_page(
     result.stats.freed_pages_scanned += 1
   }
   for row in walk.rows {
+    if catalog_entry(row.record.values) {
+      continue
+    }
     let (table, strong, by_shape, by_count_candidates) = infer_table(
       work,
       row.record.values,
@@ -1474,6 +1481,9 @@ fn carve_history(
 ) -> Unit {
   let payloads = live_payload_index(work)
   for image in images {
+    if image.page == 1 {
+      continue
+    }
     let page : @page.Page = {
       id: image.page,
       bytes: image.image.exact_view(),
@@ -1489,6 +1499,11 @@ fn carve_history(
     }
     result.stats.history_pages_scanned += 1
     for cell in cells {
+      // A historical page can have changed owners. These five fields also
+      // describe catalog entries, so they cannot establish a user-table row.
+      if catalog_entry(cell.record.values) {
+        continue
+      }
       let rowid = match cell.rowid {
         Some(rowid) => rowid
         None => continue
@@ -1567,6 +1582,21 @@ fn carve_history(
 }
 
 ///|
+fn catalog_entry(values : Array[@record.Value]) -> Bool {
+  match values {
+    [Text(kind), Text(name), Text(owner), Integer(_), Text(sql)] =>
+      match kind {
+        "table" | "view" => name == owner && sql.has_prefix("CREATE ")
+        "index" | "trigger" => sql.has_prefix("CREATE ")
+        _ => false
+      }
+    [Text("index"), Text(name), Text(_), Integer(_), Null] =>
+      name.has_prefix("sqlite_autoindex_")
+    _ => false
+  }
+}
+
+///|
 /// Carve every table in the file, then the freed pages, then the other versions
 /// of pages handed in by the caller (WAL frames, journal records, replaced base
 /// pages). Records are sorted by their first provenance entry so two runs over
@@ -1600,9 +1630,16 @@ pub fn carve(
     },
     referenced: Set([]),
   }
-  let schema_ok = schema_complete(database)
+  let schema = @btree.walk_table(database, 1L)
+  for id in schema.btree_pages {
+    result.referenced.insert(id)
+  }
+  for id in schema.overflow_pages {
+    result.referenced.insert(id)
+  }
+  let schema_ok = schema.diagnostics.is_empty()
   let work : Array[TableWork] = []
-  for table in tables_of(database) {
+  for table in tables_from_schema(schema) {
     result.schema.push(table)
     result.stats.tables += 1
     if table.without_rowid {

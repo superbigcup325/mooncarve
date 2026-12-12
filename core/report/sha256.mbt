@@ -93,12 +93,18 @@ fn sha256_blocks(state : Array[UInt64], block : BytesView) -> Unit {
 pub fn sha256_hex(bytes : Bytes) -> String {
   let state : Array[UInt64] = sha256_initial.copy()
   let length = bytes.length()
-  let padded = (length + 9 + 63) / 64 * 64
-  let buffer : Array[Byte] = Array::make(padded, b'\x00')
-  for i in 0..<length {
-    buffer[i] = bytes[i]
+  let tail = length % 64
+  let full = length - tail
+  for block in 0..<(full / 64) {
+    let offset = block * 64
+    sha256_blocks(state, bytes[offset:offset + 64])
   }
-  buffer[length] = b'\x80'
+  let padded = if tail < 56 { 64 } else { 128 }
+  let buffer : Array[Byte] = Array::make(padded, b'\x00')
+  for i in 0..<tail {
+    buffer[i] = bytes[full + i]
+  }
+  buffer[tail] = b'\x80'
   let bits = length.to_uint64() * 8UL
   for i in 0..<8 {
     buffer[padded - 1 - i] = mask32(bits >> (8 * i)).to_byte()

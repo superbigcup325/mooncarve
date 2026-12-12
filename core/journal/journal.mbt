@@ -6,7 +6,7 @@
 #derive(@debug.Debug)
 pub(all) struct JournalHeader {
   declared_records : Int32
-  /// Non-zero means each record carries a checksum seeded with this nonce.
+  /// Initial value for every record checksum, including when it is zero.
   nonce : UInt32
   initial_size : Int32
   sector_size : Int32
@@ -70,7 +70,10 @@ pub fn parse_journal(bytes : Bytes, expected_page_size : Int32) -> Journal {
     sector_size: be_u32(view, 20).reinterpret_as_int(),
     page_size: be_u32(view, 24).reinterpret_as_int(),
   }
-  if header.page_size != expected_page_size {
+  if header.page_size < 512 ||
+    header.page_size > 65536 ||
+    (header.page_size & (header.page_size - 1)) != 0 ||
+    header.page_size != expected_page_size {
     diagnostics.push("journal: page size differs from the database")
     return { header: Some(header), records, diagnostics, }
   }
@@ -78,16 +81,15 @@ pub fn parse_journal(bytes : Bytes, expected_page_size : Int32) -> Journal {
     diagnostics.push("journal: implausible sector size")
     return { header: Some(header), records, diagnostics, }
   }
-  let has_checksums = header.nonce != 0U
-  let record_size = 4 + header.page_size + (if has_checksums { 4 } else { 0 })
-  let limit = if header.declared_records < 0 {
-    -1
-  } else {
-    header.declared_records
+  let record_size = header.page_size + 8
+  let limit = header.declared_records
+  if limit < -1 {
+    diagnostics.push("journal: invalid declared record count")
+    return { header: Some(header), records, diagnostics, }
   }
   let mut offset = header.sector_size
   let mut read = 0
-  while offset + record_size <= bytes.length() {
+  while bytes.length() - offset >= record_size {
     if limit >= 0 && read >= limit {
       break
     }
@@ -99,17 +101,18 @@ pub fn parse_journal(bytes : Bytes, expected_page_size : Int32) -> Journal {
       break
     }
     let image = view[offset + 4:offset + 4 + header.page_size].to_owned()
-    if has_checksums {
-      let want = be_u32(view, offset + 4 + header.page_size).to_uint64()
-      let got = journal_checksum(image.exact_view(), header.nonce)
-      if want != got {
-        diagnostics.push("journal: record checksum mismatch, stopping")
-        break
-      }
+    let want = be_u32(view, offset + 4 + header.page_size).to_uint64()
+    let got = journal_checksum(image.exact_view(), header.nonce)
+    if want != got {
+      diagnostics.push("journal: record checksum mismatch, stopping")
+      break
     }
     records.push({ page, image, })
     read += 1
     offset += record_size
+  }
+  if read < limit && diagnostics.is_empty() {
+    diagnostics.push("journal: read \{read} of \{limit} declared records")
   }
   { header: Some(header), records, diagnostics, }
 }

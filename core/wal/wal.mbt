@@ -64,7 +64,7 @@ pub fn wal_checksum(
   let mut s0 = seed0
   let mut s1 = seed1
   let mut offset = 0
-  while offset + 8 <= bytes.length() {
+  while bytes.length() - offset >= 8 {
     let x0 = word_at(bytes, offset, big_endian).to_uint64()
     let x1 = word_at(bytes, offset + 4, big_endian).to_uint64()
     s0 = u32_mask(s0 + x0 + s1)
@@ -115,7 +115,10 @@ pub fn parse_wal(bytes : Bytes, expected_page_size : Int32) -> Wal {
     diagnostics.push("wal: version \{header.version} is not 3007000; not read")
     return { header: Some(header), frames, dropped: 0, diagnostics, }
   }
-  if header.page_size != expected_page_size {
+  if header.page_size < 512 ||
+    header.page_size > 65536 ||
+    (header.page_size & (header.page_size - 1)) != 0 ||
+    header.page_size != expected_page_size {
     diagnostics.push("wal: page size differs from the database")
     return { header: Some(header), frames, dropped: 0, diagnostics, }
   }
@@ -125,7 +128,7 @@ pub fn parse_wal(bytes : Bytes, expected_page_size : Int32) -> Wal {
   let mut run1 = s1
   let pending : Array[WalFrame] = []
   let frame_size = 24 + header.page_size
-  while offset + frame_size <= bytes.length() {
+  while bytes.length() - offset >= frame_size {
     let frame_header = view[offset:offset + 24]
     let page = word_at(frame_header, 0, true)
     let commit_raw = word_at(frame_header, 4, true)
@@ -181,34 +184,49 @@ pub fn parse_wal(bytes : Bytes, expected_page_size : Int32) -> Wal {
 }
 
 ///|
-/// The newest committed image of every page the WAL holds.
+/// Visit images a reader could see at a commit, newest first. A cache spill
+/// can write a page several times before commit. Only its last write counts.
+fn visit_committed(wal : Wal, visit : (WalFrame, Bool) -> Unit) -> Unit {
+  let transaction : Set[Int32] = Set([])
+  let newer : Set[Int32] = Set([])
+  let mut commit_size = 0
+  let mut surviving_size = 0x7FFFFFFF
+  for i in 0..<wal.frames.length() {
+    let frame = wal.frames[wal.frames.length() - 1 - i]
+    if frame.commit_size != 0 {
+      transaction.clear()
+      commit_size = frame.commit_size
+      surviving_size = surviving_size.min(commit_size)
+    }
+    if frame.page > commit_size || transaction.contains(frame.page) {
+      continue
+    }
+    transaction.insert(frame.page)
+    visit(frame, frame.page <= surviving_size && !newer.contains(frame.page))
+    newer.insert(frame.page)
+  }
+}
+
+///|
+/// The images visible at the last commit.
 pub fn current_pages(wal : Wal) -> Map[Int32, Bytes] {
   let pages : Map[Int32, Bytes] = Map([])
-  for frame in wal.frames {
-    pages.set(frame.page, frame.image)
-  }
+  visit_committed(wal, (frame, current) => {
+    if current {
+      pages.set(frame.page, frame.image)
+    }
+  })
   pages
 }
 
 ///|
-/// Every committed image older than the newest for that page, oldest first.
+/// Formerly visible images replaced or truncated by a later commit, oldest first.
 pub fn history_pages(wal : Wal) -> Array[(Int32, Bytes)] {
-  let latest : Map[Int32, Int32] = Map([])
-  for frame in wal.frames {
-    match latest.get(frame.page) {
-      Some(_) => latest.set(frame.page, frame.index)
-      None => latest.set(frame.page, frame.index)
-    }
-  }
   let older : Array[(Int32, Bytes)] = []
-  for frame in wal.frames {
-    match latest.get(frame.page) {
-      Some(newest) =>
-        if frame.index < newest {
-          older.push((frame.page, frame.image))
-        }
-      None => ()
+  visit_committed(wal, (frame, current) => {
+    if !current {
+      older.push((frame.page, frame.image))
     }
-  }
-  older
+  })
+  older.rev()
 }

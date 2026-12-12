@@ -109,9 +109,10 @@ evidence of identity (D19), so the report says `null` instead of guessing.
 
 Sidecars: `core/wal` and `core/journal` parse `-wal` and `-journal` without I/O.
 The analyzer builds the current view (base plus committed WAL frames, resized to
-the last commit's page count) and hands every other page version to the carver as
-a history image; classification against the live view decides `deleted` versus
-`superseded`. A torn WAL or journal stops at the first inconsistent frame or
+the last commit's page count). Replaced checkpoint pages and earlier committed
+images provide history. Writes superseded within one transaction never became
+visible. Classification compares each history record with the live view.
+A torn WAL or journal stops at the first inconsistent frame or
 record and keeps what it validated.
 
 Pass 2 reads pages the freelist owns and nothing references, and pages no table
@@ -195,7 +196,7 @@ the page it happened on.
 | map/set iteration order | every collection is sorted before output, by `(page, offset, table, rowid, state)` or `(table, rowid)`; the record order is a total order, not a key with ties |
 | time | a single `generated_at` field; `--no-timestamp` removes it for byte comparison |
 | floats | not used |
-| hashing | SHA-256 over the input file and over the normalized report body (sorted, timestamp removed) |
+| hashing | `input.sha256` covers the original main database bytes. To reproduce an overlay analysis, retain its sidecars as well. Hash the rendered report separately when packaging evidence. |
 | versioning | tool version and `schema_version` are both in the report |
 | rebuilt `.db` | table names and rowid order fixed; `Full` and `Fragment` land in `recovered_records` and `recovered_fragments`, never mixed |
 

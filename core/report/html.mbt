@@ -198,7 +198,7 @@ pub fn render_html(report : Report, no_timestamp : Bool) -> String {
   escape_html(report.input_name, out)
   out.write_string(" · ")
   out.write_string(report.input_size.to_string())
-  out.write_string(" bytes · SHA-256 <code>")
+  out.write_string(" bytes · main database SHA-256 <code>")
   escape_html(report.input_sha256, out)
   out.write_string("</code></p>\n")
   if !no_timestamp {
@@ -246,7 +246,7 @@ pub fn render_html(report : Report, no_timestamp : Bool) -> String {
   out.write_string("\n<h2>Diagnostics</h2>\n")
   html_diagnostics(report.diagnostics, out)
   out.write_string(
-    "\n<footer>schema_version 1 · mooncarve 0.1.0 · this page is a projection of one analysis; re-running the same bytes reproduces it. Freed pages and page holes are both read; a row whose rowid is still live is never reported.</footer>\n</main>\n</body>\n</html>\n",
+    "\n<footer>schema_version 1 · mooncarve \{TOOL_VERSION} · An intact rowid with a changed live payload can be reported as superseded. A page hole with no reliable rowid can only support a guess.</footer>\n</main>\n</body>\n</html>\n",
   )
   out.to_string()
 }

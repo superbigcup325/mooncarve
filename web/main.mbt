@@ -10,7 +10,7 @@
 /// returns the report text, or a one-key JSON object describing the failure.
 extern "js" fn register(
   handler : (String, String, String, String, Bool) -> String,
-) -> Unit = "(f) => { globalThis.mooncarve = { analyze: f, version: '0.1.0' }; }"
+) -> Unit = "(f) => { globalThis.mooncarve = { analyze: f, version: '0.1.1' }; }"
 
 ///|
 fn describe(error : @core.AnalyzeError) -> String {

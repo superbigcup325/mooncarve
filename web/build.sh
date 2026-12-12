@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the browser bundle next to the page with the pinned MoonBit toolchain.
 set -euo pipefail
-export PATH="$HOME/.moon/bin:$PATH"
+command -v moon >/dev/null || export PATH="$HOME/.moon/bin:$PATH"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 mode="${1:-js}"

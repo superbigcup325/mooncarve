@@ -97,6 +97,22 @@ test "record decodes supplementary UTF-16 characters in either byte order" {
 }
 
 ///|
+test "malformed UTF-8 and unpaired UTF-16 surrogates preserve the text offset" {
+  let cases : Array[(Bytes, @page.TextEncoding)] = [
+    (b"\x02\x0f\xff", Utf8),
+    (b"\x02\x11\x00\xd8", Utf16Le),
+    (b"\x02\x11\xdc\x00", Utf16Be),
+  ]
+  for pair in cases {
+    let (bytes, encoding) = pair
+    guard (Ok(decode_record(bytes, encoding)) catch { e => Err(e) })
+      is Err(BadText(2)) else {
+      fail("invalid text did not report the column offset")
+    }
+  }
+}
+
+///|
 test "record header rejects a forged column count" {
   let bytes = Bytes::makei(32771, i => {
     match i {

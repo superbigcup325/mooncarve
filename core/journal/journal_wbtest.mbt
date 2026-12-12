@@ -32,10 +32,14 @@ fn journal_bytes(
     for i in 0..<page_size {
       out.push((i % 251).to_byte())
     }
-    if nonce != 0U {
-      for _ in 0..<4 {
-        out.push(b'\x00')
-      }
+    let mut sum = nonce
+    let mut i = page_size - 200
+    while i > 0 {
+      sum += (i % 251).reinterpret_as_uint()
+      i -= 200
+    }
+    for shift in [24, 16, 8, 0] {
+      out.push((sum >> shift).to_byte())
     }
   }
   Bytes::from_array(out)
@@ -49,11 +53,16 @@ test "parses records and stops at a checksum mismatch" {
   inspect(parsed.records[0].page.to_string(), content="2")
   inspect(parsed.records[1].page.to_string(), content="3")
   inspect(parsed.records[0].image.length().to_string(), content="512")
-  // With a nonce the records carry checksums; this journal's are zero, so the
-  // walk stops at the first record instead of trusting it.
-  let checksummed = parse_journal(journal_bytes(2, 0x1234U, 512, 512), 512)
-  inspect(checksummed.records.length().to_string(), content="0")
-  inspect(checksummed.diagnostics.length().to_string(), content="1")
+  for nonce in [0U, 0x1234U] {
+    let damaged = journal_bytes(2, nonce, 512, 512).to_array()
+    let end = damaged.length() - 1
+    damaged[end] = (damaged[end].to_int() ^ 1).to_byte()
+    let checked = parse_journal(Bytes::from_array(damaged), 512)
+    assert_eq(checked.records.length(), 1)
+    assert_eq(checked.diagnostics, [
+      "journal: record checksum mismatch, stopping",
+    ])
+  }
 }
 
 ///|
@@ -66,8 +75,13 @@ test "torn and empty journals are reported, not crashes" {
   inspect(short.diagnostics.length().to_string(), content="1")
   // A header whose magic is intact but whose record area is truncated keeps the
   // record it could validate and stops.
-  let truncated = parse_journal(journal_bytes(1, 0U, 512, 512), 512)
+  let original = journal_bytes(2, 0U, 512, 512)
+  let truncated = parse_journal(
+    original[:original.length() - 1].to_owned(),
+    512,
+  )
   inspect(truncated.records.length().to_string(), content="1")
+  assert_eq(truncated.diagnostics.length(), 1)
   // A page size that disagrees with the database stops the parse.
   let mismatched = parse_journal(journal_bytes(1, 0U, 512, 512), 1024)
   inspect(mismatched.records.length().to_string(), content="0")

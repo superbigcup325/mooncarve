@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MOONBIT_INSTALL_VERSION: 1.0.0-rc1+3c0520448
+  MOON_CLI_VERSION: 0.1.20261207
+  MOONBIT_INSTALL_VERSION: 1.0.0-rc2+ca74ebe6d
 
 jobs:
   check:
@@ -29,6 +30,7 @@ jobs:
       - name: Verify toolchain version
         run: |
           moon version --all
+          moon version | grep -F "moon $MOON_CLI_VERSION ("
           moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
       - name: Fetch dependencies
         run: moon update
@@ -72,6 +74,7 @@ jobs:
       - name: Verify toolchain version
         run: |
           moon version --all
+          moon version | grep -F "moon $MOON_CLI_VERSION ("
           moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
       - name: Generate fixtures
         run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
@@ -79,12 +82,14 @@ jobs:
         run: |
           moon build --target native cmd/mooncarve
           bash web/build.sh js
+      - name: Check synthetic catalog and WAL reports against SQLite
+        run: python3 tests/fixtures/report_regression.py _build/native/debug/build/cmd/mooncarve/mooncarve.exe
       - name: The browser bundle and the CLI produce the same report
         run: |
           work="$RUNNER_TEMP/entries"
           mkdir -p "$work"
           native="$PWD/_build/native/debug/build/cmd/mooncarve/mooncarve.exe"
-          for name in 4096_utf-8_many 512_utf-8_many_freelist; do
+          for name in 4096_utf-8_many 512_utf-8_many_freelist 4096_utf-8_many_wal 512_utf-8_many_journal; do
             for suffix in "" "-wal" "-journal"; do
               if [ -e "tests/fixtures/data/deleted/$name.db$suffix" ]; then
                 cp "tests/fixtures/data/deleted/$name.db$suffix" "$work/"
@@ -107,6 +112,7 @@ jobs:
       - name: Verify toolchain version
         run: |
           moon version --all
+          moon version | grep -F "moon $MOON_CLI_VERSION ("
           moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
       - name: Generate SQLite fixtures
         run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
@@ -142,6 +148,7 @@ jobs:
       - name: Verify toolchain version
         run: |
           moon version --all
+          moon version | grep -F "moon $MOON_CLI_VERSION ("
           moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
       - name: Generate fixtures with ground truth
         run: python3 tests/fixtures/gen.py --out tests/fixtures/data --seed 20261202
@@ -201,6 +208,7 @@ jobs:
       - name: Verify toolchain version
         run: |
           moon version --all
+          moon version | grep -F "moon $MOON_CLI_VERSION ("
           moonc -v | grep -F "v$MOONBIT_INSTALL_VERSION ("
       - name: Build the native entries
         run: |

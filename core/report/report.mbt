@@ -63,6 +63,9 @@ pub(all) struct Report {
 }
 
 ///|
+const TOOL_VERSION = "0.1.1"
+
+///|
 fn hex_digit(nibble : Int32) -> Char {
   if nibble < 10 {
     (0x30 + nibble).unsafe_to_char()
@@ -277,7 +280,7 @@ pub fn render(report : Report, no_timestamp : Bool) -> String {
   out.write_string("{\"schema_version\":1,\"tool\":{\"name\":")
   escape_json("mooncarve", out)
   out.write_string(",\"version\":")
-  escape_json("0.1.0", out)
+  escape_json(TOOL_VERSION, out)
   out.write_string("}")
   if !no_timestamp {
     out.write_char(',')

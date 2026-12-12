@@ -8,14 +8,19 @@
 /// one it replaces.
 async fn write_atomically(path : String, bytes : Bytes) -> String? {
   let temporary = "\{path}.partial"
-  @fs.write_binary(temporary, bytes) catch {
+  let file = @fs.create(temporary, allow_existing=false, sync=Data) catch {
+    error => return Some(@debug.to_string(error))
+  }
+  file.write(bytes) catch {
     error => {
+      file.close()
       @fs.remove(temporary) catch {
         _ => ()
       }
       return Some(@debug.to_string(error))
     }
   }
+  file.close()
   @fs.rename(temporary, path) catch {
     error => {
       @fs.remove(temporary) catch {
@@ -87,6 +92,25 @@ fn push_segment(
 /// Whether two paths name the same file as far as spelling can tell.
 fn same_path(a : String, b : String) -> Bool {
   normalize_path(a) == normalize_path(b)
+}
+
+///|
+async fn input_collision(path : String, target : String) -> Bool {
+  let inputs = [path, "\{path}-wal", "\{path}-journal", "\{path}-shm"]
+  for input in inputs {
+    if same_path(target, input) {
+      return true
+    }
+  }
+  if @fs.exists(target) {
+    let resolved = @fs.realpath(target)
+    for input in inputs {
+      if @fs.exists(input) && @fs.realpath(input) == resolved {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -180,13 +204,23 @@ async fn main {
   let targets : Array[String?] = [output, rebuild_path]
   while target_index < targets.length() {
     match targets[target_index] {
-      Some(target) =>
-        if same_path(target, path) {
+      Some(target) => {
+        let collision = input_collision(path, target) catch {
+          error => {
+            fail(
+              2,
+              "mooncarve: cannot check output \{target}: \{@debug.to_string(error)}",
+            )
+            return
+          }
+        }
+        if collision {
           status(
-            "mooncarve: refusing to write over the input image: \{target} is \{path}",
+            "mooncarve: refusing to write over the input image or a sidecar: \{target}",
           )
           @env.exit(1)
         }
+      }
       None => ()
     }
     target_index += 1

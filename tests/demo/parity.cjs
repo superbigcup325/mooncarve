@@ -36,5 +36,10 @@ function sidecar(suffix) {
 const base = fs.readFileSync(database).toString("base64");
 const name = path.basename(database);
 const text = globalThis.mooncarve.analyze(base, name, sidecar("-wal"), sidecar("-journal"), false);
+const manifest = fs.readFileSync(path.join(__dirname, "../../moon.mod"), "utf8");
+const [, version] = manifest.match(/^version\s*=\s*"([^"]+)"/m);
+if (globalThis.mooncarve.version !== version || JSON.parse(text).tool.version !== version) {
+  throw new Error(`Browser binding and report must identify mooncarve ${version}`);
+}
 // The native CLI appends a newline; match it so `cmp` is the whole test.
 process.stdout.write(text + "\n");

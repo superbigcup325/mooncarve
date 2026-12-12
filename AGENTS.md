@@ -82,4 +82,4 @@ moon test
 moon fmt && moon info          # last step before committing; check the .mbti diff
 ```
 
-Toolchain: `1.0.0-rc1+3c0520448` (pinned in CI). Do not upgrade mid-week.
+Toolchain: `1.0.0-rc2+ca74ebe6d` (pinned in CI). Do not upgrade mid-week.

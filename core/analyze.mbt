@@ -83,20 +83,23 @@ pub(all) struct Sources {
 }
 
 ///|
-/// Read a whole stream. Bounded on purpose: a 4 GiB ceiling keeps the offset to
-/// `Int` conversion honest and matches the browser entry's capacity story.
+/// Read a whole stream whose size fits a MoonBit byte-array index.
 pub fn[S : Source] read_all(source : S) -> Bytes raise SourceError {
   let total = source.size()
-  if total > 4294967296UL {
+  if total > 0x7FFFFFFFUL {
     raise OutOfRange(total, 0)
   }
   let size = total.to_int()
   let buffer : Array[Byte] = Array::make(size, b'\x00')
   let mut offset = 0
   while offset < size {
-    let chunk = source.read(offset.to_uint64(), size - offset)
+    let remaining = size - offset
+    let chunk = source.read(offset.to_uint64(), remaining)
     if chunk.length() == 0 {
-      raise ShortRead(offset.to_uint64(), size, 0)
+      raise ShortRead(offset.to_uint64(), remaining, 0)
+    }
+    if chunk.length() > remaining {
+      raise OutOfRange(offset.to_uint64(), chunk.length())
     }
     for i in 0..<chunk.length() {
       buffer[offset + i] = chunk[i]
@@ -177,7 +180,7 @@ fn diagnostic_of(issue : @carve.CarveIssue) -> @report.Diagnostic {
         category: "Format",
         page: None,
         offset: None,
-        message: "table \{table} live b-tree could not be read whole (\{issues} issue(s)); a rowid missing from it is not evidence of deletion, so its residues are guessed, never deleted",
+        message: "incomplete live view for table \{table} (\{issues} table-walk issue(s)); carving skipped",
       }
     AmbiguousTable(page, by_shape, by_count) =>
       {
@@ -245,27 +248,24 @@ fn table_infos(schema : Array[@carve.TableRef]) -> Array[@report.TableInfo] {
 }
 
 ///|
-/// How many pages the view holds. A WAL commit may extend the database past the
-/// pages the main file holds, but not past the pages any image could describe:
-/// the base file plus one page per committed frame. Clamping there also keeps
-/// `pages * page_size` inside Int32 — that product sizes the view allocation, so
-/// an unclamped `0x7fffffff` commit would overflow into a negative length.
+/// A commit can shrink the checkpoint or extend it with actual page images.
+/// A duplicate frame cannot stand in for a missing page.
 fn view_page_count(
   base_pages : Int32,
   wal_commit_pages : Int32,
-  wal_frames : Int32,
+  overlays : Map[Int32, Bytes],
+  page_size : Int32,
 ) -> Int32 {
-  let describable = base_pages + wal_frames
-  let wanted = if wal_commit_pages > describable {
-    describable
-  } else {
-    wal_commit_pages
+  if wal_commit_pages == 0 {
+    return base_pages
   }
-  if wanted > base_pages {
-    wanted
-  } else {
-    base_pages
+  let mut pages = base_pages.min(wal_commit_pages)
+  let lock_page = 0x40000000 / page_size + 1
+  while pages < wal_commit_pages &&
+        (pages + 1 == lock_page || overlays.contains(pages + 1)) {
+    pages += 1
   }
+  pages
 }
 
 ///|
@@ -276,10 +276,10 @@ fn apply_overlay(
   page_size : Int32,
   overlays : Map[Int32, Bytes],
   total_pages : Int32,
-) -> Bytes {
+) -> Bytes raise AnalyzeError {
   // In WAL mode the main file can be shorter than the database: newer pages
   // live only in the WAL, and the last commit's size says how long the view is.
-  let length = total_pages * page_size
+  let length = view_byte_length(total_pages, page_size)
   let out : Array[Byte] = Array::make(length, b'\x00')
   for i in 0..<base.length() {
     if i < length {
@@ -287,10 +287,10 @@ fn apply_overlay(
     }
   }
   for id in overlays.keys() {
-    let offset = (id - 1) * page_size
-    if offset < 0 || offset + page_size > length {
+    if id < 1 || id > total_pages {
       continue
     }
+    let offset = (id - 1) * page_size
     let image = overlays[id]
     for i in 0..<page_size {
       if i < image.length() {
@@ -299,6 +299,17 @@ fn apply_overlay(
     }
   }
   Bytes::from_array(out)
+}
+
+///|
+fn view_byte_length(
+  pages : Int32,
+  page_size : Int32,
+) -> Int32 raise AnalyzeError {
+  if pages > 0x7FFFFFFF / page_size {
+    raise Unsupported("committed database exceeds the byte-array size limit")
+  }
+  pages * page_size
 }
 
 ///|
@@ -313,9 +324,9 @@ pub fn analyze_bytes(
 
 ///|
 /// Analyze the database together with its sidecars. The current view is the base
-/// image with the WAL's committed frames applied; every other version of a page
-/// (older WAL frames, the base image of a page the WAL replaced, journal
-/// records) is handed to the carver as history.
+/// image with committed WAL frames applied, or with rollback journal pre-images
+/// restored. Replaced checkpoint images and earlier committed WAL images are
+/// candidates for history carving.
 pub fn analyze_sources(
   sources : Sources,
   options : AnalyzeOptions,
@@ -324,6 +335,7 @@ pub fn analyze_sources(
     error => raise Format(error)
   }
   let page_size = base_database.header.page_size
+  let mut base_pages = sources.base.length() / page_size
   let overlays : Map[Int32, Bytes] = Map([])
   let history : Array[@carve.HistoryImage] = []
   let extra : Array[@report.Diagnostic] = []
@@ -333,7 +345,6 @@ pub fn analyze_sources(
   let mut wal_dropped = 0
   let mut journal_records = 0
   let mut base_replaced = 0
-  let mut truncated = 0
   match sources.wal {
     Some(bytes) => {
       let wal = @wal.parse_wal(bytes, page_size)
@@ -342,9 +353,8 @@ pub fn analyze_sources(
       for frame in wal.frames {
         if frame.commit_size != 0 {
           wal_commits += 1
-        }
-        if frame.commit_size > wal_commit_pages {
           wal_commit_pages = frame.commit_size
+          base_pages = base_pages.min(frame.commit_size)
         }
       }
       for diagnostic in wal.diagnostics {
@@ -416,19 +426,23 @@ pub fn analyze_sources(
     }
     None => ()
   }
-  let base_pages = sources.base.length() / page_size
-  let total_pages = view_page_count(base_pages, wal_commit_pages, wal_frames)
-  if base_database.declared_page_count > base_database.page_count {
-    truncated = base_database.declared_page_count - base_database.page_count
-  }
+  let total_pages = view_page_count(
+    base_pages, wal_commit_pages, overlays, page_size,
+  )
   let view = apply_overlay(sources.base, page_size, overlays, total_pages)
   let database = @page.open_database(view) catch {
     error => raise Format(error)
   }
+  let expected_pages = if wal_commit_pages > 0 {
+    wal_commit_pages
+  } else {
+    database.declared_page_count
+  }
   let allocation = database.allocation_map()
   let tables = @carve.tables_of(database)
-  let btree_pages : Set[Int32] = Set([])
-  let overflow_pages : Set[Int32] = Set([])
+  let schema = @btree.walk_table(database, 1L)
+  let btree_pages = schema.btree_pages
+  let overflow_pages = schema.overflow_pages
   for table in tables {
     let walk = @btree.walk_table(database, table.root)
     for page in walk.btree_pages {
@@ -475,12 +489,12 @@ pub fn analyze_sources(
   }
   let carved = @carve.carve(database, history)
   let diagnostics : Array[@report.Diagnostic] = []
-  if truncated > 0 {
+  if expected_pages > database.page_count {
     diagnostics.push({
       category: "Format",
       page: None,
       offset: None,
-      message: "header claims \{database.declared_page_count} pages, the file holds \{database.page_count}: \{truncated} page(s) are missing and their records cannot be read",
+      message: "expected \{expected_pages} pages, the view holds \{database.page_count}: \{expected_pages - database.page_count} page(s) are missing and their records cannot be read",
     })
   }
   for diagnostic in extra {

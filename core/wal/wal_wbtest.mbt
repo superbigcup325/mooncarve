@@ -190,3 +190,20 @@ test "a version this build does not know is refused, not parsed" {
   inspect(wal.frames.length().to_string(), content="0")
   inspect(wal.diagnostics.length().to_string(), content="1")
 }
+
+///|
+test "history contains only images visible at a commit" {
+  let wal : Wal = {
+    header: None,
+    dropped: 0,
+    diagnostics: [],
+    frames: [
+      { index: 1, page: 3, commit_size: 0, image: b"spill", },
+      { index: 2, page: 3, commit_size: 3, image: b"visible", },
+      { index: 3, page: 1, commit_size: 2, image: b"shrink", },
+      { index: 4, page: 3, commit_size: 3, image: b"regrow", },
+    ],
+  }
+  assert_eq(current_pages(wal).get(3), Some(b"regrow"))
+  assert_eq(history_pages(wal), [(3, b"visible")])
+}

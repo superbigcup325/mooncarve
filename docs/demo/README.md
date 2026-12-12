@@ -5,6 +5,8 @@ inside page free space, a second one with deletions that are still only in its
 WAL, and the report that comes out. Everything runs locally; nothing is
 uploaded, and the same core runs in the browser.
 
+The checked-in sample report and screenshot document the 0.1.0 run. The commands below generate reports with the version in the current checkout.
+
 ![A report rendered by the HTML writer](report.png)
 
 ## 1. Build, and generate the fixtures
